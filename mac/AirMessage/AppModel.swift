@@ -35,8 +35,17 @@ final class AppModel {
         serverAddress = d.string(forKey: "server") ?? Self.defaultServer
         keepAwake = d.bool(forKey: "keepAwake")
         openAtLogin = SMAppService.mainApp.status == .enabled
-        token = TokenStore.load()
-        linked = token != nil
+        var saved = TokenStore.load()
+        #if DEBUG
+        // Lets the integration test start with a link already in place.
+        let environment = ProcessInfo.processInfo.environment
+        if let test = environment["AIRMESSAGE_TOKEN"], let server = environment["AIRMESSAGE_SERVER"] {
+            saved = test
+            serverAddress = server
+        }
+        #endif
+        token = saved
+        linked = saved != nil
         updateActivity()
         Messenger.cleanOutbox()
         startEngine()

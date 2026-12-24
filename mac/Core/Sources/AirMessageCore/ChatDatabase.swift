@@ -9,7 +9,12 @@ public struct DatabaseError: Error, LocalizedError {
 
 /// Read-only access to the Messages database. Not thread-safe: keep each instance on one actor.
 public final class ChatDatabase {
-    public static let defaultURL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Messages/chat.db")
+    public static let defaultURL: URL = {
+        #if DEBUG
+        if let path = ProcessInfo.processInfo.environment["AIRMESSAGE_DB"] { return URL(filePath: path) }
+        #endif
+        return FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Messages/chat.db")
+    }()
 
     private var db: OpaquePointer?
     private let messageColumns: Set<String>

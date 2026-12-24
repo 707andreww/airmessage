@@ -19,6 +19,7 @@ export const Thread = forwardRef<ThreadHandle, Props>(function Thread({ chat, at
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const lastTop = useRef(0);
   const loading = useRef(false);
   const keep = useRef<number | null>(null);
   const url = `/api/messages?chat=${encodeURIComponent(chat.id)}`;
@@ -68,7 +69,10 @@ export const Thread = forwardRef<ThreadHandle, Props>(function Thread({ chat, at
   }, []);
   function onScroll() {
     const el = scroller.current!;
-    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    // Content growing under us isn't the reader scrolling away. Only an upward move lets go of the bottom.
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) stick.current = true;
+    else if (el.scrollTop < lastTop.current - 1) stick.current = false;
+    lastTop.current = el.scrollTop;
     setAway(!stick.current);
     if (el.scrollTop < 500) void older();
   }

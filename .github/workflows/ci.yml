@@ -40,6 +40,18 @@ jobs:
       - name: Build
         working-directory: mac
         run: xcodebuild -scheme AirMessage -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build MARKETING_VERSION=1.0.${{ github.run_number }} build | grep -E 'error:|warning:|BUILD' ; exit ${PIPESTATUS[0]}
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm }
+      - name: Sync with the real app and server
+        run: |
+          curl -fsS https://fastdl.mongodb.org/osx/mongodb-macos-arm64-8.0.4.tgz | tar xz -C "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/db" && "$RUNNER_TEMP"/mongodb-macos*/bin/mongod --dbpath "$RUNNER_TEMP/db" --fork --logpath "$RUNNER_TEMP/mongod.log"
+          npm ci && npm run build
+          (cd mac && xcodebuild -scheme AirMessage -configuration Debug -destination 'platform=macOS' -derivedDataPath build build | grep -E 'error:|BUILD'; exit ${PIPESTATUS[0]})
+          node mac/integration.mjs mac/build/Build/Products/Debug/AirMessage.app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshots, path: "*.png", if-no-files-found: ignore }
       - run: |
           codesign --verify --deep --strict mac/build/Build/Products/Release/AirMessage.app
           ditto -c -k --keepParent mac/build/Build/Products/Release/AirMessage.app AirMessage.zip
