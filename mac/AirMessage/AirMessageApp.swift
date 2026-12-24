@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct AirMessageApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
 
     var body: some Scene {
@@ -9,6 +10,7 @@ struct AirMessageApp: App {
             ContentView()
                 .environment(model)
                 .containerBackground(for: .window) { Sky() }
+                .background(WindowReader { delegate.adopt($0) })
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
@@ -35,6 +37,7 @@ private struct MenuItems: View {
         Text(model.linked ? StatusText(model.status).title : "Not connected")
         Divider()
         Button("Show AirMessage") {
+            AppDelegate.showInDock()
             openWindow(id: "main")
             NSApp.activate()
         }
