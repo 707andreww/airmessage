@@ -110,12 +110,14 @@ export class Store {
       { $sort: { lastDate: -1 } },
       { $lookup: { from: "messages", localField: "_id", foreignField: "chatId", as: "last", pipeline: [
         { $match: { itemType: 0 } }, { $sort: { date: -1 } }, { $limit: 1 },
-        { $project: { _id: 0, text: 1, fromMe: 1, sender: 1, retracted: 1, mime: { $ifNull: [{ $first: "$attachments.mime" }, null] }, attachments: { $size: "$attachments" } } },
+        { $project: { _id: 0, text: 1, fromMe: 1, sender: 1, retracted: 1, service: 1, mime: { $ifNull: [{ $first: "$attachments.mime" }, null] }, attachments: { $size: "$attachments" } } },
       ] } },
       { $lookup: { from: "messages", localField: "_id", foreignField: "chatId", let: { seen: "$webReadAt" }, as: "unread", pipeline: [
         { $match: { unread: true, $expr: { $gt: ["$date", "$$seen"] } } }, { $count: "n" },
       ] } },
-      { $project: { _id: 0, id: "$_id", identifier: 1, name: 1, isGroup: 1, service: 1, participants: 1, lastDate: 1, replied: { $ifNull: ["$replied", true] },
+      { $project: { _id: 0, id: "$_id", identifier: 1, name: 1, isGroup: 1, participants: 1,
+        // Messages remembers how a conversation started. The latest message says how it's going now.
+        service: { $ifNull: [{ $first: "$last.service" }, "$service"] }, lastDate: 1, replied: { $ifNull: ["$replied", true] },
         last: { $ifNull: [{ $first: "$last" }, null] }, unread: { $ifNull: [{ $first: "$unread.n" }, 0] } } },
     ]).toArray();
   }

@@ -205,6 +205,14 @@ test("search asks the Mac, and falls back to what's stored", async () => {
   await reopen();
 });
 
+test("a conversation is labeled by its latest message, not how it started", async () => {
+  const id = "dm:+15550007777", label = async () => (await b.json("/api/bootstrap")).chats.find((c) => c.id === id).service;
+  await mac.ingest({ chats: [chat({ id, guid: "any;-;+15550007777", identifier: "+15550007777", service: "SMS" })], messages: [msg({ chatId: id, service: "SMS", date: 1e12 })] });
+  assert.equal(await label(), "SMS");
+  await mac.ingest({ messages: [msg({ chatId: id, service: "iMessage", date: 1e12 + 1000 })] });
+  assert.equal(await label(), "iMessage");
+});
+
 test("names arrive before photos without erasing them", async () => {
   const photo = Buffer.from("JPG").toString("base64");
   await mac.ingest({ handles: [{ id: "+15550001111", name: "Sam", avatar: photo, avatarVersion: "v1" }] });
