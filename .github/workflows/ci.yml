@@ -1,0 +1,59 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions: { contents: read }
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_USER: am, POSTGRES_PASSWORD: am }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U am" --health-interval 3s --health-retries 20
+    env: { TEST_DATABASE_URL: "postgres://am:am@127.0.0.1:5432/postgres" }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Start the full stack
+        run: |
+          printf 'DOMAIN=localhost\nSETUP_PIN=12345678\nPOSTGRES_PASSWORD=ci\nPORT=8787\n' > .env
+          docker compose up -d --build --wait app db
+          curl -fsS http://127.0.0.1:8787/api/state | tee /dev/stderr | grep -q '"builtinDatabase":true'
+          curl -fsS http://127.0.0.1:8787/ | grep -q AirMessage
+          bash -n deploy/deploy.sh
+  mac:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift test
+        working-directory: mac/Core
+      - name: Build
+        working-directory: mac
+        run: xcodebuild -scheme AirMessage -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build MARKETING_VERSION=1.0.${{ github.run_number }} build | grep -E 'error:|warning:|BUILD' ; exit ${PIPESTATUS[0]}
+      - run: |
+          codesign --verify --deep --strict mac/build/Build/Products/Release/AirMessage.app
+          ditto -c -k --keepParent mac/build/Build/Products/Release/AirMessage.app AirMessage.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: AirMessage, path: AirMessage.zip }
+  release:
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    needs: [server, image, mac]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: AirMessage }
+      - run: gh release create "v1.0.${{ github.run_number }}" AirMessage.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "AirMessage 1.0.${{ github.run_number }}" --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }

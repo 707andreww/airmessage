@@ -1,0 +1,44 @@
+# AirMessage
+
+Your iMessages in any browser, including the one in your VR headset.
+
+A small Mac app reads the Messages database and sends through the Messages app. A server you own keeps a copy and serves the website. Only one Google account, yours, can sign in.
+
+| Folder | What it is |
+| --- | --- |
+| `mac/` | Native macOS 26 app (SwiftUI). `mac/Core` holds the Messages database reader and its tests |
+| `server/` | Node, Fastify and Postgres |
+| `web/` | React website |
+| `deploy/` | Server install script |
+
+## Install
+
+1. Point `am.707andreww.site` at your server.
+2. On the server:
+   ```bash
+   git clone https://github.com/707andreww/airmessage && cd airmessage && ./deploy/deploy.sh
+   ```
+   It prints your setup PIN, or uses the one in `SETUP_PIN` if you set it.
+3. Open the site, enter the PIN, and fill in the database, Google login and owner email. Setup then closes for good.
+4. Sign in, download the Mac app, open it, press **Connect**, and authorize. Then allow the three permissions it lists.
+
+To update, run `git pull && ./deploy/deploy.sh`.
+
+## Good to know
+
+- **The Mac has to be awake** to sync and send. Messages written while it's away wait and go out when it's back.
+- Apple offers no way to send tapbacks, replies, edits or typing indicators from another app. AirMessage shows tapbacks, replies, edits and unsends but can't create them.
+- Reading a conversation here doesn't mark it read on your other devices.
+- Attachments stay on the Mac until you open them. The server then keeps the most recent 5 GB (`ATTACHMENT_CACHE_GB`).
+- Message text is stored unencrypted in Postgres on your server, so whoever controls the server can read it.
+- The Mac app isn't notarized. macOS blocks the first launch: go to System Settings, Privacy & Security, and choose Open Anyway. After an update you may need to allow Full Disk Access again.
+- To redo setup: `docker compose exec app rm /data/config.json && docker compose restart app`
+
+## Develop
+
+```bash
+npm install
+npm test          # needs Postgres; set TEST_DATABASE_URL
+npm run build
+cd mac/Core && swift test
+```
