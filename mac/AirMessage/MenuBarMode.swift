@@ -55,8 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var symbol = "bubble.left.and.text.bubble.right"
             if case .online = model.status, model.linked { symbol = model.needsAttention ? "exclamationmark.bubble" : "bubble.left.and.text.bubble.right.fill" }
             item?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "AirMessage")
-        } onChange: {
-            Task { @MainActor [weak self] in self?.drawIcon() }
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.drawIcon() }
         }
     }
 
