@@ -7,20 +7,21 @@ A small Mac app reads the Messages database and sends through the Messages app. 
 | Folder | What it is |
 | --- | --- |
 | `mac/` | Native macOS 26 app (SwiftUI). `mac/Core` holds the Messages database reader and its tests |
-| `server/` | Node, Fastify and Postgres |
+| `server/` | Node, Fastify and MongoDB |
 | `web/` | React website |
 | `deploy/` | Server install script |
 
 ## Install
 
-1. Point `am.707andreww.site` at your server.
-2. On the server:
+1. Create a free [MongoDB Atlas](https://cloud.mongodb.com) cluster and a database user. Under Network Access, allow your server's IP address.
+2. Point `am.707andreww.site` at your server.
+3. On the server:
    ```bash
    git clone https://github.com/707andreww/airmessage && cd airmessage && ./deploy/deploy.sh
    ```
    It prints your setup PIN, or uses the one in `SETUP_PIN` if you set it.
-3. Open the site, enter the PIN, and fill in the database, Google login and owner email. Setup then closes for good.
-4. Sign in, download the Mac app, open it, press **Connect**, and authorize. Then allow the three permissions it lists.
+4. Open the site, enter the PIN, and fill in your MongoDB Atlas connection string, Google login and owner email. Setup then closes for good.
+5. Sign in, download the Mac app, open it, press **Connect**, and authorize. Then allow the three permissions it lists.
 
 To update, run `git pull && ./deploy/deploy.sh`.
 
@@ -30,7 +31,8 @@ To update, run `git pull && ./deploy/deploy.sh`.
 - Apple offers no way to send tapbacks, replies, edits or typing indicators from another app. AirMessage shows tapbacks, replies, edits and unsends but can't create them.
 - Reading a conversation here doesn't mark it read on your other devices.
 - Attachments stay on the Mac until you open them. The server then keeps the most recent 5 GB (`ATTACHMENT_CACHE_GB`).
-- Message text is stored unencrypted in Postgres on your server, so whoever controls the server can read it.
+- Your message text lives in your Atlas database. Atlas encrypts its disks, but anyone with that connection string or access to your Atlas account can read your messages. Photos and files stay on your server.
+- Atlas's free tier holds 512 MB, which is a lot of text. If it fills up, new messages stop arriving until you upgrade.
 - The Mac app isn't notarized. macOS blocks the first launch: go to System Settings, Privacy & Security, and choose Open Anyway. After an update you may need to allow Full Disk Access again.
 - To redo setup: `docker compose exec app rm /data/config.json && docker compose restart app`
 
@@ -38,7 +40,7 @@ To update, run `git pull && ./deploy/deploy.sh`.
 
 ```bash
 npm install
-npm test          # needs Postgres; set TEST_DATABASE_URL
+npm test          # needs MongoDB on localhost, or set TEST_MONGO_URL
 npm run build
 cd mac/Core && swift test
 ```

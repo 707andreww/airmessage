@@ -7,10 +7,14 @@ export function Setup({ state, onDone }: { state: ServerState; onDone: () => voi
   const [unlocked, setUnlocked] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [builtin, setBuiltin] = useState(!!state.builtinDatabase);
-  const [f, setF] = useState({ databaseUrl: "", googleClientId: "", googleClientSecret: "", ownerEmail: "" });
+  const [password, setPassword] = useState("");
+  const [f, setF] = useState({ mongoUrl: "", googleClientId: "", googleClientSecret: "", ownerEmail: "" });
   const [copied, setCopied] = useState(false);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+
+  // Atlas hands out strings with <db_password> in them. Special characters in the real one have to be escaped.
+  const hasBlank = /<[^>]*>/.test(f.mongoUrl);
+  const mongoUrl = f.mongoUrl.trim().replace(/<[^>]*>/, () => encodeURIComponent(password));
 
   async function run(e: FormEvent, job: () => Promise<unknown>, then: () => void) {
     e.preventDefault();
@@ -53,20 +57,12 @@ export function Setup({ state, onDone }: { state: ServerState; onDone: () => voi
 
   return (
     <main className="entry top">
-      <form className="glass card setup" onSubmit={(e) => run(e, () => api("/api/setup", "POST", { pin, useBuiltinDatabase: builtin, ...f }), onDone)}>
+      <form className="glass card setup" onSubmit={(e) => run(e, () => api("/api/setup", "POST", { pin, ...f, mongoUrl }), onDone)}>
         <h1>Set up AirMessage</h1>
-        <Section icon={<Database />} title="Database">
-          {state.builtinDatabase && (
-            <div className="segmented" role="radiogroup" aria-label="Database">
-              <button type="button" role="radio" aria-checked={builtin} onClick={() => setBuiltin(true)}>Built in</button>
-              <button type="button" role="radio" aria-checked={!builtin} onClick={() => setBuiltin(false)}>My own Postgres</button>
-            </div>
-          )}
-          {builtin ? <p className="hint">A private Postgres is already running next to AirMessage on your server.</p> : (
-            <label>Connection URL
-              <input type="password" autoComplete="off" required placeholder="postgres://user:password@host:5432/airmessage" value={f.databaseUrl} onChange={set("databaseUrl")} />
-            </label>
-          )}
+        <Section icon={<Database />} title="MongoDB Atlas">
+          <p className="hint">In <a href="https://cloud.mongodb.com" target="_blank" rel="noreferrer">Atlas</a>, open your cluster and choose Connect, then Drivers. Copy the connection string. Under Network Access, allow your server's IP address.</p>
+          <label>Connection string<input required autoComplete="off" spellCheck={false} placeholder="mongodb+srv://user:<db_password>@cluster.mongodb.net/" value={f.mongoUrl} onChange={set("mongoUrl")} /></label>
+          {hasBlank && <label>Database user's password<input required type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} /></label>}
         </Section>
         <Section icon={<KeyRound />} title="Google login">
           <p className="hint">In <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noreferrer">Google Cloud</a>, create an OAuth client of type Web application. Add this as its authorized redirect URI:</p>

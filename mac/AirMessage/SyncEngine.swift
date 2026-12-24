@@ -66,7 +66,7 @@ actor SyncEngine {
         socket.resume()
         defer { socket.cancel(with: .goingAway, reason: nil) }
         do {
-            try await say(["type": "hello", "info": ["macos": ProcessInfo.processInfo.operatingSystemVersionString.replacing(/^Version | \(.*$/, with: ""),
+            try await say(["type": "hello", "info": ["macos": ProcessInfo.processInfo.operatingSystemVersionString.replacing(#/^Version | \(.*$/#, with: ""),
                                                      "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""]], on: socket)
         } catch {
             if (socket.response as? HTTPURLResponse)?.statusCode == 401 { throw ServerError.unauthorized }

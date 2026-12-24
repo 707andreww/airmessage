@@ -13,12 +13,11 @@
     "@fastify/static": "^11.0.0",
     "@fastify/websocket": "^11.3.8",
     "fastify": "^5.12.10",
-    "pg": "^8.23.1",
+    "mongodb": "^8.0.0",
     "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
-    "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
     "typescript": "^7.1.2"
   }

@@ -7,22 +7,8 @@ services:
     environment:
       PUBLIC_URL: https://${DOMAIN:?run deploy/deploy.sh}
       SETUP_PIN: ${SETUP_PIN:?run deploy/deploy.sh}
-      BUILTIN_DATABASE_URL: postgres://airmessage:${POSTGRES_PASSWORD}@db:5432/airmessage
       ATTACHMENT_CACHE_GB: ${ATTACHMENT_CACHE_GB:-5}
     volumes: ["app:/data"]
-    depends_on:
-      db: { condition: service_healthy }
-  db:
-    image: postgres:17-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: airmessage
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run deploy/deploy.sh}
-    volumes: ["db:/var/lib/postgresql/data"]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U airmessage"]
-      interval: 3s
-      retries: 20
   # Only started when nothing else on the server handles HTTPS.
   caddy:
     image: caddy:2-alpine
@@ -33,5 +19,4 @@ services:
     volumes: ["caddy:/data"]
 volumes:
   app:
-  db:
   caddy:

@@ -8,7 +8,6 @@ export interface Env {
   publicUrl: string;
   dataDir: string;
   setupPin: string;
-  builtinDatabaseUrl: string | null;
   webDir: string;
   cacheLimitBytes: number;
   googleAuthUrl: string;
@@ -17,7 +16,7 @@ export interface Env {
 
 /** Settings entered in the browser during setup. Lives on disk, readable only by the server user. */
 export interface Setup {
-  databaseUrl: string;
+  mongoUrl: string;
   googleClientId: string;
   googleClientSecret: string;
   ownerEmail: string;
@@ -30,7 +29,6 @@ export function readEnv(e: NodeJS.ProcessEnv = process.env): Env {
     publicUrl: (e.PUBLIC_URL ?? "http://localhost:8080").replace(/\/+$/, ""),
     dataDir: e.DATA_DIR ?? "./data",
     setupPin: (e.SETUP_PIN ?? "").trim(),
-    builtinDatabaseUrl: e.BUILTIN_DATABASE_URL || null,
     webDir: e.WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname,
     cacheLimitBytes: Number(e.ATTACHMENT_CACHE_GB ?? 5) * 1024 ** 3,
     googleAuthUrl: e.GOOGLE_AUTH_URL ?? "https://accounts.google.com/o/oauth2/v2/auth",

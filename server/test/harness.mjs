@@ -1,29 +1,22 @@
-// A stand-in Google, a scripted Mac and a real Postgres database.
+// A stand-in Google, a scripted Mac and a real MongoDB.
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import pg from "pg";
+import { MongoClient } from "mongodb";
 import WebSocket from "ws";
 
-const ADMIN = process.env.TEST_DATABASE_URL ?? "postgres://am:am@127.0.0.1:5432/postgres";
+const ADMIN = process.env.TEST_MONGO_URL ?? "mongodb://127.0.0.1:27017";
 export const PIN = "12345678";
 export const OWNER = "owner@example.com";
 
 export async function freshDatabase() {
-  const name = `am_test_${randomBytes(6).toString("hex")}`;
-  const c = new pg.Client(ADMIN);
-  await c.connect();
-  await c.query(`create database ${name}`);
-  await c.end();
-  const u = new URL(ADMIN);
-  u.pathname = `/${name}`;
-  return { url: u.href, drop: async () => {
-    const d = new pg.Client(ADMIN);
-    await d.connect();
-    await d.query(`drop database ${name} with (force)`);
-    await d.end();
+  const url = `${ADMIN}/am_test_${randomBytes(6).toString("hex")}`;
+  return { url, drop: async () => {
+    const c = new MongoClient(url);
+    await c.db().dropDatabase();
+    await c.close();
   } };
 }
 
@@ -54,11 +47,11 @@ export async function fakeGoogle() {
   return g;
 }
 
-export async function start({ port = 18000 + Math.floor(Math.random() * 2000), google, dataDir = mkdtempSync(join(tmpdir(), "am-")), builtinDatabaseUrl = null, webDir } = {}) {
+export async function start({ port = 18000 + Math.floor(Math.random() * 2000), google, dataDir = mkdtempSync(join(tmpdir(), "am-")), webDir } = {}) {
   const { buildApp } = await import("../dist/app.js");
   const { readEnv } = await import("../dist/config.js");
   const base = `http://localhost:${port}`;
-  const env = { ...readEnv({ PORT: port, PUBLIC_URL: base, DATA_DIR: dataDir, SETUP_PIN: PIN, GOOGLE_AUTH_URL: `${google.base}/auth`, GOOGLE_TOKEN_URL: `${google.base}/token` }), builtinDatabaseUrl };
+  const env = readEnv({ PORT: port, PUBLIC_URL: base, DATA_DIR: dataDir, SETUP_PIN: PIN, GOOGLE_AUTH_URL: `${google.base}/auth`, GOOGLE_TOKEN_URL: `${google.base}/token` });
   if (webDir) env.webDir = webDir;
   const app = await buildApp(env);
   await app.listen({ port, host: "127.0.0.1" });

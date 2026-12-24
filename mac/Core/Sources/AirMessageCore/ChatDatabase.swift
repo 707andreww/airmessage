@@ -60,7 +60,7 @@ public final class ChatDatabase {
                                    service: r.string(5) ?? "iMessage", participants: []))
         }
         var result: [String: Chat] = [:]
-        for case var (row, chat)? in rows {
+        for case (let row, var chat)? in rows {
             chat.participants = people[row] ?? (chat.isGroup ? [] : [chat.identifier])
             result[chat.id] = chat
         }

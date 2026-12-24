@@ -1,103 +1,69 @@
-import pg from "pg";
+import { type Binary, type Collection, MongoClient, MongoServerError } from "mongodb";
+import type { MacMessage } from "./store.js";
 
-// bigint columns hold millisecond timestamps, which fit in a double.
-pg.types.setTypeParser(20, Number);
+export interface HandleDoc { _id: string; name: string | null; avatar: Binary | null; avatarVersion: string | null }
+export interface ChatDoc {
+  _id: string; guid: string; identifier: string; name: string | null; isGroup: boolean; service: string;
+  participants: string[]; lastDate: number; webReadAt: number;
+}
+/** `unread` is stored so the list can count unread messages from a small index. */
+export type MessageDoc = Omit<MacMessage, "guid" | "reaction"> & { _id: string; unread: boolean };
+export interface ReactionDoc { _id: string; target: string; sender: string; type: string; emoji: string | null; removed: boolean; date: number }
+export interface OutboxDoc {
+  _id: string; chatId: string | null; chatGuid: string | null; recipient: string | null; service: string | null; text: string | null;
+  fileName: string | null; fileMime: string | null; status: "queued" | "sending" | "sent" | "failed"; error: string | null; createdAt: number;
+}
+export interface DeviceDoc { _id: string; name: string; tokenHash: string; createdAt: number; lastSeen: number; info: object }
+export interface SessionDoc { _id: string; userAgent: string; createdAt: number; expiresAt: Date }
+export interface FileDoc { _id: string; file: string; mime: string; name: string; size: number; usedAt: number }
 
-export type Db = pg.Pool;
-
-const SCHEMA = `
-create table if not exists sessions (
-  token_hash text primary key,
-  user_agent text not null default '',
-  created_at bigint not null,
-  expires_at bigint not null
-);
-create table if not exists devices (
-  id text primary key,
-  name text not null,
-  token_hash text not null unique,
-  created_at bigint not null,
-  last_seen bigint not null,
-  info jsonb not null default '{}'
-);
-create table if not exists handles (
-  id text primary key,
-  name text,
-  avatar bytea,
-  avatar_version text
-);
-create table if not exists chats (
-  id text primary key,
-  guid text not null,
-  identifier text not null,
-  name text,
-  is_group boolean not null,
-  service text not null,
-  participants text[] not null default '{}',
-  last_date bigint not null default 0,
-  web_read_at bigint not null default 0
-);
-create table if not exists messages (
-  guid text primary key,
-  chat_id text not null,
-  sender text,
-  from_me boolean not null,
-  text text,
-  subject text,
-  date bigint not null,
-  delivered_at bigint,
-  read_at bigint,
-  is_read boolean not null default false,
-  edited_at bigint,
-  retracted boolean not null default false,
-  service text not null,
-  error int not null default 0,
-  reply_to text,
-  item_type int not null default 0,
-  group_title text,
-  balloon text,
-  attachments jsonb not null default '[]'
-);
-create index if not exists messages_chat_date on messages (chat_id, date desc, guid);
-create index if not exists messages_unread on messages (chat_id, date) where not from_me and not is_read;
-create table if not exists reactions (
-  target text not null,
-  sender text not null,
-  type text not null,
-  emoji text,
-  removed boolean not null,
-  date bigint not null,
-  primary key (target, sender)
-);
-create table if not exists outbox (
-  id text primary key,
-  chat_id text,
-  chat_guid text,
-  recipient text,
-  service text,
-  text text,
-  file_name text,
-  file_mime text,
-  status text not null,
-  error text,
-  created_at bigint not null
-);
-create table if not exists attachment_cache (
-  guid text primary key,
-  file text not null,
-  mime text not null,
-  name text not null,
-  size bigint not null,
-  used_at bigint not null
-);
-`;
-
-export function connect(url: string): Db {
-  const pool = new pg.Pool({ connectionString: url, max: 10, connectionTimeoutMillis: 8000 });
-  pool.on("error", (err) => console.error("database connection dropped:", err.message));
-  return pool;
+export interface Db {
+  sessions: Collection<SessionDoc>;
+  devices: Collection<DeviceDoc>;
+  handles: Collection<HandleDoc>;
+  chats: Collection<ChatDoc>;
+  messages: Collection<MessageDoc>;
+  reactions: Collection<ReactionDoc>;
+  outbox: Collection<OutboxDoc>;
+  files: Collection<FileDoc>;
+  close(): Promise<void>;
 }
 
-export async function migrate(db: Db): Promise<void> {
-  await db.query(SCHEMA);
+/** Connects and creates indexes. Atlas connection strings usually leave out a database name, so "airmessage" is the default. */
+export async function connect(url: string): Promise<Db> {
+  const timeout = url.includes("serverSelectionTimeoutMS=") ? {} : { serverSelectionTimeoutMS: 8000 };
+  const client = new MongoClient(url, { maxPoolSize: 10, appName: "airmessage", ...timeout });
+  try {
+    await client.connect();
+    const named = /^mongodb(?:\+srv)?:\/\/[^/]+\/([^?]+)/.test(url);
+    const d = client.db(named ? undefined : "airmessage");
+    const db: Db = {
+      sessions: d.collection("sessions"), devices: d.collection("devices"), handles: d.collection("handles"), chats: d.collection("chats"),
+      messages: d.collection("messages"), reactions: d.collection("reactions"), outbox: d.collection("outbox"), files: d.collection("files"),
+      close: () => client.close(),
+    };
+    await Promise.all([
+      db.sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      db.devices.createIndex({ tokenHash: 1 }, { unique: true }),
+      db.messages.createIndex({ chatId: 1, date: -1 }),
+      db.messages.createIndex({ date: -1 }),
+      db.messages.createIndex({ chatId: 1, date: 1 }, { name: "unread", partialFilterExpression: { unread: true } }),
+      db.reactions.createIndex({ target: 1 }),
+    ]);
+    return db;
+  } catch (err) {
+    await client.close();
+    throw err;
+  }
+}
+
+/** Turns a driver error into something you can act on during setup. */
+export function explain(err: unknown): string {
+  const e = err as Error & { code?: number | string };
+  if (e instanceof MongoServerError && (e.code === 18 || e.code === 8000)) return "MongoDB rejected that username or password. Use the database user's password, not your Atlas account's";
+  if (e instanceof MongoServerError && e.code === 13) return "That database user can't write. Give it the \"Read and write to any database\" role in Atlas";
+  if (e.name === "MongoParseError" || e.name === "MongoAPIError") return `That connection string isn't valid: ${e.message}`;
+  if (/ENOTFOUND|ENODATA|querySrv/.test(e.message)) return "No cluster has that address. Copy the connection string from Atlas again";
+  if (e.name === "MongoServerSelectionError") return "The server couldn't reach MongoDB. In Atlas, open Network Access and allow this server's IP address";
+  return `Couldn't connect to MongoDB: ${e.message}`;
 }

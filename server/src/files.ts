@@ -37,30 +37,28 @@ export class Files {
   }
 
   async cached(guid: string): Promise<CachedFile | null> {
-    const { rows } = await this.db.query(
-      "update attachment_cache set used_at = $2 where guid = $1 returning file, mime, name, size", [guid, Date.now()]);
-    if (!rows[0]) return null;
-    const file = join(this.attachments, rows[0].file);
-    return (await stat(file).catch(() => null)) ? { ...rows[0], file } : null;
+    const hit = await this.db.files.findOneAndUpdate({ _id: guid }, { $set: { usedAt: Date.now() } });
+    if (!hit) return null;
+    const file = join(this.attachments, hit.file);
+    return (await stat(file).catch(() => null)) ? { file, mime: hit.mime, name: hit.name, size: hit.size } : null;
   }
 
   async saveAttachment(guid: string, name: string, mime: string, body: Readable) {
     const file = sha256(guid);
     const size = await this.write(body, join(this.attachments, file));
-    await this.db.query(
-      `insert into attachment_cache (guid, file, mime, name, size, used_at) values ($1,$2,$3,$4,$5,$6)
-       on conflict (guid) do update set mime = excluded.mime, name = excluded.name, size = excluded.size, used_at = excluded.used_at`,
-      [guid, file, mime, name, size, Date.now()]);
+    await this.db.files.updateOne({ _id: guid }, { $set: { file, mime, name, size, usedAt: Date.now() } }, { upsert: true });
     await this.trim();
   }
 
   /** Drops the least recently opened files once the cache is over its limit. They can be fetched from the Mac again. */
   private async trim() {
-    const { rows } = await this.db.query(
-      `delete from attachment_cache where guid in (
-         select guid from (select guid, sum(size) over (order by used_at desc, guid) total from attachment_cache) x where total > $1)
-       returning file`, [this.limit]);
-    for (const r of rows) await rm(join(this.attachments, r.file), { force: true });
+    let total = 0;
+    for await (const f of this.db.files.find().sort({ usedAt: -1 })) {
+      total += f.size;
+      if (total <= this.limit) continue;
+      await this.db.files.deleteOne({ _id: f._id });
+      await rm(join(this.attachments, f.file), { force: true });
+    }
   }
 
   outgoingPath = (id: string) => join(this.outgoing, sha256(id));

@@ -81,6 +81,6 @@ enum Messenger {
 
     private static func clean(_ s: String) -> String {
         let line = s.split(separator: "\n").last.map(String.init) ?? "Messages refused it"
-        return line.replacing(/^.*execution error: /, with: "").replacing(/ \(-?\d+\)$/, with: "")
+        return line.replacing(#/^.*execution error: /#, with: "").replacing(#/ \(-?\d+\)$/#, with: "")
     }
 }

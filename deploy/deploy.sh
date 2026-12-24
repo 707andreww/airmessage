@@ -22,12 +22,11 @@ free_port() { local p=8787; while ss -ltnH "sport = :$p" | grep -q .; do p=$((p 
 [ -n "$(setting DOMAIN)" ] || save DOMAIN am.707andreww.site
 [ -n "${SETUP_PIN:-}" ] && save SETUP_PIN "$SETUP_PIN"
 [ -n "$(setting SETUP_PIN)" ] || save SETUP_PIN "$(tr -dc 0-9 </dev/urandom | head -c 8 || true)"
-[ -n "$(setting POSTGRES_PASSWORD)" ] || save POSTGRES_PASSWORD "$(tr -dc a-f0-9 </dev/urandom | head -c 40 || true)"
 [ -n "$(setting PORT)" ] || save PORT "$(free_port)"
 domain=$(setting DOMAIN) port=$(setting PORT)
 
 say "Building and starting AirMessage"
-docker compose up -d --build --wait app db
+docker compose up -d --build --wait app
 
 say "Setting up HTTPS for $domain"
 owner=$(as_root ss -ltnpH 'sport = :443' || true)
@@ -77,4 +76,6 @@ fi
 
 say "Done"
 echo "Open https://$domain and enter setup PIN $(setting SETUP_PIN)"
+ip=$(curl -4fsS -m 5 https://ifconfig.me || true)
+[ -z "$ip" ] || echo "In MongoDB Atlas, open Network Access and allow this server's IP address: $ip"
 echo "(If you've already finished setup, the PIN does nothing.)"

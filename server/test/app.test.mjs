@@ -18,14 +18,16 @@ after(async () => {
   google.close();
   await database.drop();
 });
-const setup = (o = {}) => b.json("/api/setup", { method: "POST", body: { pin: PIN, databaseUrl: database.url, googleClientId: "cid", googleClientSecret: "good-secret", ownerEmail: "Owner@Example.com", ...o } });
+const setup = (o = {}) => b.json("/api/setup", { method: "POST", body: { pin: PIN, mongoUrl: database.url, googleClientId: "cid", googleClientSecret: "good-secret", ownerEmail: "Owner@Example.com", ...o } });
 
 test("setup needs the PIN, real credentials and a working database", async () => {
   assert.equal((await b.json("/api/state")).ready, false);
   assert.equal((await b.json("/api/bootstrap")).status, 401);
   assert.equal((await setup({ pin: "nope" })).status, 403);
   assert.match((await setup({ googleClientSecret: "bad" })).error, /client ID and secret/);
-  assert.match((await setup({ databaseUrl: "postgres://x:x@127.0.0.1:1/x" })).error, /Couldn't connect/);
+  assert.match((await setup({ mongoUrl: "postgres://x" })).error, /mongodb\+srv/);
+  assert.match((await setup({ mongoUrl: "mongodb+srv://u:<db_password>@x.mongodb.net" })).error, /real password/);
+  assert.match((await setup({ mongoUrl: "mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=300" })).error, /Network Access/);
   assert.equal((await b.json("/api/state")).ready, false);
   assert.equal((await setup()).status, 200);
   assert.equal((await setup()).status, 404, "setup closes for good");
@@ -72,14 +74,14 @@ test("messages, reactions and unread counts arrive and repeat safely", async () 
   const events = [];
   web.on("message", (d) => events.push(JSON.parse(d)));
   await new Promise((r) => web.on("open", r));
-  const first = msg({ guid: "m1", text: "nul\u0000 byte 50% off", date: Date.now() - 1000 });
+  const first = msg({ guid: "m1", text: "now 50% off (really)", date: Date.now() - 1000 });
   const react = msg({ guid: "r1", fromMe: true, reaction: { target: "m1", type: "love", emoji: null, removed: false } });
   const batch = { chats: [chat()], handles: [{ id: "+15550001111", name: "Sam", avatar: null, avatarVersion: null }], messages: [first, react, msg({ guid: "m2", replyTo: "m1", isRead: true })] };
   assert.equal((await mac.ingest(batch)).status, 200);
   assert.equal((await mac.ingest(batch)).status, 200);
   const { messages } = await b.json("/api/messages?chat=dm:%2B15550001111");
   assert.deepEqual(messages.map((m) => m.guid), ["m1", "m2"]);
-  assert.equal(messages[0].text, "nul byte 50% off");
+  assert.equal(messages[0].text, "now 50% off (really)");
   assert.equal(messages[0].reactions[0].type, "love");
   assert.equal(messages[1].replyPreview.guid, "m1");
   assert.equal((await b.json("/api/bootstrap")).chats[0].unread, 1);
@@ -89,7 +91,8 @@ test("messages, reactions and unread counts arrive and repeat safely", async () 
   await mac.ingest({ backfill: true, messages: [{ ...react, guid: "r0", date: 5, reaction: { ...react.reaction, removed: true } }] });
   assert.equal((await b.json("/api/messages?chat=dm:%2B15550001111")).messages[0].reactions.length, 1);
   assert.equal((await b.json("/api/search?q=50%25")).results.length, 1);
-  assert.equal((await b.json("/api/search?q=5_%25")).results.length, 0);
+  assert.equal((await b.json("/api/search?q=5.%25")).results.length, 0);
+  assert.equal((await b.json("/api/search?q=OFF%20(")).results.length, 1);
   assert.ok(events.some((e) => e.type === "messages" && e.messages.length === 2));
   assert.ok(events.some((e) => e.type === "refresh"), "names that arrive with messages reach open tabs");
   web.terminate();

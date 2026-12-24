@@ -7,7 +7,7 @@ import websocket from "@fastify/websocket";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
 import { loadSetup, saveSetup, type Env, type Setup } from "./config.js";
-import { connect, migrate, type Db } from "./db.js";
+import { connect, explain, type Db } from "./db.js";
 import { Files, sendFile } from "./files.js";
 import { authUrl, checkCredentials, exchange, redirectUri } from "./google.js";
 import { Hub } from "./hub.js";
@@ -37,14 +37,13 @@ export async function buildApp(env: Env) {
   let live: Live | null = null;
 
   async function goLive(setup: Setup) {
-    const db = connect(setup.databaseUrl);
+    const db = await connect(setup.mongoUrl);
     try {
-      await migrate(db);
       const files = new Files(db, env.dataDir, env.cacheLimitBytes);
       await files.init();
       live = { setup, db, store: new Store(db), files };
     } catch (err) {
-      await db.end();
+      await db.close();
       throw err;
     }
   }
@@ -85,8 +84,7 @@ export async function buildApp(env: Env) {
     const raw = req.cookies[sessionCookie];
     if (!live || !raw) return null;
     const hash = sha256(raw);
-    const { rows } = await live.db.query("select 1 from sessions where token_hash = $1 and expires_at > $2", [hash, Date.now()]);
-    return rows[0] ? hash : null;
+    return (await live.db.sessions.findOne({ _id: hash, expiresAt: { $gt: new Date() } })) ? hash : null;
   }
   async function owner(req: FastifyRequest) {
     const s = await session(req);
@@ -95,11 +93,9 @@ export async function buildApp(env: Env) {
   }
   async function device(req: FastifyRequest): Promise<string> {
     const raw = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
-    const { rows } = raw
-      ? await ready().db.query("update devices set last_seen = $2 where token_hash = $1 returning id", [sha256(raw), Date.now()])
-      : { rows: [] };
-    if (!rows[0]) throw new HttpError(401, "This Mac isn't authorized");
-    return rows[0].id;
+    const found = raw && (await ready().db.devices.findOneAndUpdate({ tokenHash: sha256(raw) }, { $set: { lastSeen: Date.now() } }));
+    if (!found) throw new HttpError(401, "This Mac isn't authorized");
+    return found._id;
   }
 
   // ---- Setup ----
@@ -120,7 +116,7 @@ export async function buildApp(env: Env) {
   app.get("/api/state", async (req) => ({
     ready: live !== null,
     signedIn: (await session(req)) !== null,
-    ...(live ? {} : { redirectUri: redirectUri(env), builtinDatabase: env.builtinDatabaseUrl !== null }),
+    ...(live ? {} : { redirectUri: redirectUri(env) }),
   }));
 
   app.post<{ Body: { pin?: string } }>("/api/setup/pin", async (req) => {
@@ -135,10 +131,11 @@ export async function buildApp(env: Env) {
     if (finishing) throw new HttpError(409, "Setup is already running");
     finishing = true;
     try {
-      const databaseUrl = b.useBuiltinDatabase ? env.builtinDatabaseUrl : str(b.databaseUrl, "Database URL");
-      if (!databaseUrl || !/^postgres(ql)?:\/\//.test(databaseUrl)) throw new HttpError(400, "The database URL should start with postgres://");
+      const mongoUrl = str(b.mongoUrl, "MongoDB connection string");
+      if (!/^mongodb(\+srv)?:\/\//.test(mongoUrl)) throw new HttpError(400, "The connection string should start with mongodb+srv://");
+      if (/<[^>]*>/.test(mongoUrl)) throw new HttpError(400, "Replace the <db_password> part of the connection string with the real password");
       const setup: Setup = {
-        databaseUrl,
+        mongoUrl,
         googleClientId: str(b.googleClientId, "Google client ID"),
         googleClientSecret: str(b.googleClientSecret, "Google client secret"),
         ownerEmail: str(b.ownerEmail, "Owner email", 320).toLowerCase(),
@@ -149,12 +146,12 @@ export async function buildApp(env: Env) {
       });
       if (problem) throw new HttpError(400, problem);
       await goLive(setup).catch((err) => {
-        throw new HttpError(400, `Couldn't connect to the database: ${err.message || err.code}`);
+        throw new HttpError(400, explain(err));
       });
       try {
         saveSetup(env, setup);
       } catch (err) {
-        await live?.db.end();
+        await live?.db.close();
         live = null;
         throw err;
       }
@@ -197,8 +194,7 @@ export async function buildApp(env: Env) {
     if (email !== setup.ownerEmail) return reply.redirect("/?signin=denied");
     const raw = token();
     const now = Date.now();
-    await db.query("delete from sessions where expires_at < $1", [now]);
-    await db.query("insert into sessions values ($1,$2,$3,$4)", [sha256(raw), (req.headers["user-agent"] ?? "").slice(0, 300), now, now + SESSION_MS]);
+    await db.sessions.insertOne({ _id: sha256(raw), userAgent: (req.headers["user-agent"] ?? "").slice(0, 300), createdAt: now, expiresAt: new Date(now + SESSION_MS) });
     reply.setCookie(sessionCookie, raw, { ...cookieOpts, maxAge: SESSION_MS / 1000 });
     if (!flow.mac) return reply.redirect("/");
     const grant = token();
@@ -208,14 +204,14 @@ export async function buildApp(env: Env) {
 
   app.post("/api/signout", async (req, reply) => {
     const s = await owner(req);
-    await ready().db.query("delete from sessions where token_hash = $1", [s]);
+    await ready().db.sessions.deleteOne({ _id: s });
     hub.dropWeb(s);
     return reply.clearCookie(sessionCookie, cookieOpts).send({ ok: true });
   });
 
   app.post("/api/signout-everywhere", async (req, reply) => {
     await owner(req);
-    await ready().db.query("delete from sessions");
+    await ready().db.sessions.deleteMany({});
     hub.dropWeb();
     return reply.clearCookie(sessionCookie, cookieOpts).send({ ok: true });
   });
@@ -242,9 +238,9 @@ export async function buildApp(env: Env) {
     if (!c || !safeEqual(sha256url(str(req.body?.verifier, "verifier")), c.challenge)) throw new HttpError(403, "That code is no longer valid");
     const raw = token(), id = token(9), now = Date.now();
     // One Mac at a time: linking a new one retires the old one.
-    await db.query("delete from devices");
+    await db.devices.deleteMany({});
     hub.dropMac();
-    await db.query("insert into devices (id, name, token_hash, created_at, last_seen) values ($1,$2,$3,$4,$4)", [id, c.name, sha256(raw), now]);
+    await db.devices.insertOne({ _id: id, name: c.name, tokenHash: sha256(raw), createdAt: now, lastSeen: now, info: {} });
     hub.broadcast({ type: "refresh" });
     return { token: raw, deviceId: id };
   });
@@ -254,12 +250,10 @@ export async function buildApp(env: Env) {
 
   async function flushOutbox(reconnected = false) {
     if (!hub.macOnline) return;
-    // After a reconnect, unconfirmed sends are repeated. The Mac remembers the IDs it has handled, so nothing goes out twice.
-    const { rows } = await ready().db.query(
-      `update outbox set status = 'sending' where status = 'queued' or ($1 and status = 'sending')
-       returning id, chat_guid as "chatGuid", recipient, service, text, file_name as "fileName", created_at as "createdAt"`, [reconnected]);
-    for (const r of rows.sort((a, b) => a.createdAt - b.createdAt)) hub.toMac({ type: "send", ...r });
-    if (rows.length) await outboxChanged();
+    // The Mac remembers the IDs it has handled, so repeating an unconfirmed send never sends it twice.
+    const jobs = await ready().store.claimOutbox(reconnected);
+    for (const { _id, chatGuid, recipient, service, text, fileName } of jobs) hub.toMac({ type: "send", id: _id, chatGuid, recipient, service, text, fileName });
+    if (jobs.length) await outboxChanged();
   }
 
   function keepAlive(ws: WebSocket) {
@@ -283,12 +277,12 @@ export async function buildApp(env: Env) {
       try {
         const m = JSON.parse(data.toString());
         const { db } = ready();
-        await db.query("update devices set last_seen = $2 where id = $1", [id, Date.now()]);
+        await db.devices.updateOne({ _id: id }, { $set: { lastSeen: Date.now() } });
         if (m.type === "hello") {
-          await db.query("update devices set info = $2 where id = $1", [id, JSON.stringify(m.info ?? {})]);
+          await db.devices.updateOne({ _id: id }, { $set: { info: m.info ?? {} } });
           await flushOutbox(true);
         } else if (m.type === "ack") {
-          await db.query("update outbox set status = $2, error = $3 where id = $1 and status = 'sending'", [m.id, m.ok ? "sent" : "failed", m.error ?? null]);
+          await db.outbox.updateOne({ _id: String(m.id), status: "sending" }, { $set: { status: m.ok ? "sent" : "failed", error: m.error || null } });
           if (m.ok) await ready().files.removeOutgoing(m.id);
           await outboxChanged();
         } else if (m.type === "attachment-failed") hub.settle(m.guid, m.error || "That file isn't on your Mac");
@@ -344,9 +338,9 @@ export async function buildApp(env: Env) {
     const { store, db, setup } = ready();
     const [chats, handles, outbox, dev] = await Promise.all([
       store.chats(), store.handles(), store.outbox(),
-      db.query(`select name, created_at as "createdAt", last_seen as "lastSeen", info from devices limit 1`),
+      db.devices.findOne({}, { projection: { _id: 0, name: 1, createdAt: 1, lastSeen: 1, info: 1 } }),
     ]);
-    return { chats, handles, outbox, owner: setup.ownerEmail, mac: dev.rows[0] ? { ...dev.rows[0], online: hub.macOnline } : null, progress: hub.progress };
+    return { chats, handles, outbox, owner: setup.ownerEmail, mac: dev ? { ...dev, online: hub.macOnline } : null, progress: hub.progress };
   });
   app.get<{ Querystring: { chat?: string; before?: string } }>("/api/messages", async (req) => {
     await owner(req);
@@ -407,18 +401,18 @@ export async function buildApp(env: Env) {
     // A new ID, because the Mac ignores IDs it has already handled.
     const { db, files } = ready();
     const next = token(12);
-    const { rows } = await db.query(
-      "update outbox set id = $2, status = 'queued', error = null where id = $1 and status = 'failed' returning file_name", [req.params.id, next]);
-    if (!rows[0]) throw new HttpError(404, "Nothing to retry");
-    if (rows[0].file_name) await rename(files.outgoingPath(req.params.id), files.outgoingPath(next));
+    const old = await db.outbox.findOneAndDelete({ _id: req.params.id, status: "failed" });
+    if (!old) throw new HttpError(404, "Nothing to retry");
+    if (old.fileName) await rename(files.outgoingPath(old._id), files.outgoingPath(next));
+    await db.outbox.insertOne({ ...old, _id: next, status: "queued", error: null });
     await flushOutbox();
     await outboxChanged();
     return { id: next };
   });
   app.delete<{ Params: { id: string } }>("/api/outbox/:id", async (req) => {
     await owner(req);
-    const { rowCount } = await ready().db.query("delete from outbox where id = $1 and status in ('queued', 'failed')", [req.params.id]);
-    if (!rowCount) throw new HttpError(409, "Too late, your Mac is already sending it");
+    const { deletedCount } = await ready().db.outbox.deleteOne({ _id: req.params.id, status: { $in: ["queued", "failed"] } });
+    if (!deletedCount) throw new HttpError(409, "Too late, your Mac is already sending it");
     await ready().files.removeOutgoing(req.params.id);
     await outboxChanged();
     return { ok: true };
@@ -437,13 +431,13 @@ export async function buildApp(env: Env) {
   });
   app.get<{ Params: { id: string } }>("/api/avatars/:id", async (req, reply) => {
     await owner(req);
-    const { rows } = await ready().db.query("select avatar from handles where id = $1 and avatar is not null", [req.params.id]);
-    if (!rows[0]) throw new HttpError(404, "No photo");
-    return reply.header("content-type", "image/jpeg").header("cache-control", "private, max-age=31536000").send(rows[0].avatar);
+    const found = await ready().db.handles.findOne({ _id: req.params.id });
+    if (!found?.avatar) throw new HttpError(404, "No photo");
+    return reply.header("content-type", "image/jpeg").header("cache-control", "private, max-age=31536000").send(Buffer.from(found.avatar.buffer));
   });
   app.delete("/api/mac", async (req) => {
     await owner(req);
-    await ready().db.query("delete from devices");
+    await ready().db.devices.deleteMany({});
     hub.dropMac();
     hub.broadcast({ type: "refresh" });
     return { ok: true };
@@ -454,6 +448,6 @@ export async function buildApp(env: Env) {
     if (req.method !== "GET" || req.url.startsWith("/api/")) return reply.code(404).send({ error: "Not found" });
     return reply.sendFile("index.html");
   });
-  app.addHook("onClose", async () => void (await live?.db.end()));
+  app.addHook("onClose", async () => void (await live?.db.close()));
   return app;
 }

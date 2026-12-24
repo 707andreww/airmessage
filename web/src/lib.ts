@@ -18,7 +18,7 @@ export interface Outgoing {
 export interface Mac { name: string; online: boolean; createdAt: number; lastSeen: number; info: { macos?: string; version?: string } }
 export interface Bootstrap { chats: Chat[]; handles: Handle[]; outbox: Outgoing[]; owner: string; mac: Mac | null; progress: number }
 export interface SearchHit { guid: string; chatId: string; sender: string | null; fromMe: boolean; text: string; date: number }
-export interface ServerState { ready: boolean; signedIn: boolean; redirectUri?: string; builtinDatabase?: boolean }
+export interface ServerState { ready: boolean; signedIn: boolean; redirectUri?: string }
 
 export const MAC_APP_URL = "https://github.com/707andreww/airmessage/releases/latest/download/AirMessage.zip";
 
