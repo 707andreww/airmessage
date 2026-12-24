@@ -31,8 +31,11 @@ To update, run `git pull && ./deploy/deploy.sh`.
 - Apple offers no way to send tapbacks, replies, edits or typing indicators from another app. AirMessage shows tapbacks, replies, edits and unsends but can't create them.
 - Reading a conversation here doesn't mark it read on your other devices.
 - Attachments stay on the Mac until you open them. The server then keeps the most recent 5 GB (`ATTACHMENT_CACHE_GB`).
+- **Your Mac holds the messages.** The database keeps your contacts and the last 5 messages of each conversation. Opening a conversation brings the rest over from the Mac. Search runs on the Mac too.
+- The database stays under 50 MB (`MONGO_LIMIT_MB`). When it fills up, the conversations you opened longest ago shrink back to 5 messages.
+- **Clear** in the Mac app empties the database, then copies your contacts and latest messages again. Nothing on your Mac or iPhone is deleted.
+- The website saves recent conversations in your browser so they open right away. Signing out deletes them.
 - Your message text lives in your Atlas database. Atlas encrypts its disks, but anyone with that connection string or access to your Atlas account can read your messages. Photos and files stay on your server.
-- Atlas's free tier holds 512 MB, which is a lot of text. If it fills up, new messages stop arriving until you upgrade.
 - The Mac app isn't notarized. macOS blocks the first launch: go to System Settings, Privacy & Security, and choose Open Anyway. After an update you may need to allow Full Disk Access again.
 - To redo setup: `docker compose exec app rm /data/config.json && docker compose restart app`
 

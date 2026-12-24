@@ -12,8 +12,8 @@ struct StatusText {
             (title, detail, symbol, tint) = ("Connecting", "Reaching your server.", "antenna.radiowaves.left.and.right", .blue)
         case .needsAccess:
             (title, detail, symbol, tint) = ("Waiting for access", "Turn on Full Disk Access below so AirMessage can read your messages.", "lock.fill", .orange)
-        case .online(let history) where history < 1:
-            (title, detail, symbol, tint) = ("Connected", "Copying your older messages. New ones already show up right away.", "checkmark", .green)
+        case .online(let progress) where progress < 1:
+            (title, detail, symbol, tint) = ("Connected", "Copying your contacts and latest messages.", "checkmark", .green)
         case .online:
             (title, detail, symbol, tint) = ("Connected", "Everything is up to date.", "checkmark", .green)
         case .offline(let reason):
@@ -96,6 +96,7 @@ private struct Welcome: View {
 private struct Linked: View {
     @Environment(AppModel.self) private var model
     @State private var confirming = false
+    @State private var confirmingClear = false
 
     var body: some View {
         @Bindable var model = model
@@ -112,8 +113,8 @@ private struct Linked: View {
                 Text(text.title).font(.system(size: 26, weight: .bold, design: .rounded))
                 Text(text.detail).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
-            if case .online(let history) = model.status, history < 1 {
-                ProgressView(value: history) { EmptyView() } currentValueLabel: { Text(history, format: .percent.precision(.fractionLength(0))) }
+            if case .online(let progress) = model.status, progress < 1 {
+                ProgressView(value: progress) { EmptyView() } currentValueLabel: { Text(progress, format: .percent.precision(.fractionLength(0))) }
             }
             Button("Open on the Web", systemImage: "safari") { model.openWeb() }
                 .buttonStyle(.glassProminent)
@@ -134,6 +135,20 @@ private struct Linked: View {
             Toggle(isOn: $model.keepAwake) { row("Keep this Mac awake", "A sleeping Mac can't sync. The screen can still turn off") }
         }
         .toggleStyle(.switch)
+        .padding(18)
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+
+        HStack(spacing: 12) {
+            row("Website database", "Contacts, your last few messages, and chats you've opened")
+            Button(model.clearing ? "Clearing…" : "Clear") { confirmingClear = true }
+                .buttonStyle(.glass)
+                .disabled(model.clearing)
+                .confirmationDialog("Clear the website's database?", isPresented: $confirmingClear) {
+                    Button("Clear Database", role: .destructive) { Task { await model.clearDatabase() } }
+                } message: {
+                    Text("Nothing on your Mac or iPhone is deleted. AirMessage then copies your contacts and latest messages again. To leave it empty, disconnect this Mac afterwards.")
+                }
+        }
         .padding(18)
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
 

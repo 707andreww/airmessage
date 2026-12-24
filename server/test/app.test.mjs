@@ -90,9 +90,6 @@ test("messages, reactions and unread counts arrive and repeat safely", async () 
   // An older "removed" arriving late, as it does in a backfill, must not win.
   await mac.ingest({ backfill: true, messages: [{ ...react, guid: "r0", date: 5, reaction: { ...react.reaction, removed: true } }] });
   assert.equal((await b.json("/api/messages?chat=dm:%2B15550001111")).messages[0].reactions.length, 1);
-  assert.equal((await b.json("/api/search?q=50%25")).results.length, 1);
-  assert.equal((await b.json("/api/search?q=5.%25")).results.length, 0);
-  assert.equal((await b.json("/api/search?q=OFF%20(")).results.length, 1);
   assert.ok(events.some((e) => e.type === "messages" && e.messages.length === 2));
   assert.ok(events.some((e) => e.type === "refresh"), "names that arrive with messages reach open tabs");
   web.terminate();
@@ -148,6 +145,127 @@ test("files sent from the browser reach the Mac", async () => {
   const r = await fetch(`${srv.base}/api/mac/outgoing/${id}`, { headers: mac.auth });
   assert.equal(await r.text(), "FILE");
   mac.send({ type: "ack", id, ok: true });
+});
+
+const reopen = async () => {
+  mac = macClient(srv.base, mac.token);
+  await mac.open();
+  await sleep(100);
+};
+
+test("opening a conversation pulls all of it from the Mac, once", async () => {
+  const id = "dm:+15550003333", path = `/api/messages?chat=${encodeURIComponent(id)}`, now = Date.now();
+  const all = Array.from({ length: 200 }, (_, i) => msg({ guid: `long${i}`, chatId: id, text: `n${i}`, date: now - i * 1000, isRead: true }));
+  await mac.ingest({ backfill: true, progress: 1, chats: [chat({ id, guid: "any;-;+15550003333", identifier: "+15550003333", replied: false })], messages: all.slice(0, 5) });
+  assert.equal((await b.json("/api/bootstrap")).chats.find((c) => c.id === id).replied, false);
+  assert.equal((await b.json(`${path}&peek=1`)).messages.length, 5);
+  const first = await b.json(path);
+  assert.equal(first.messages.length, 5, "what's stored shows without waiting");
+  assert.equal(first.more, true);
+  let asked;
+  do asked = (await mac.next("open")).chat; while (asked !== id); // Earlier tests opened another one.
+  await b.json(path);
+  await mac.ingest({ messages: all.slice(0, 60), load: { chat: id, done: false } });
+  assert.equal((await b.json(path)).messages.length, 60);
+  await mac.ingest({ messages: all.slice(60), load: { chat: id, done: true } });
+  const older = await b.json(`${path}&before=${all[179].date}`);
+  assert.equal(older.messages.length, 20);
+  assert.equal(older.more, false);
+  await b.json(path);
+  await assert.rejects(mac.next("open"), /no open/, "it isn't asked for twice");
+});
+
+test("a load that breaks off starts over next time", async () => {
+  const id = "dm:+15550004444", path = `/api/messages?chat=${encodeURIComponent(id)}`;
+  await mac.ingest({ chats: [chat({ id, guid: "any;-;+15550004444", identifier: "+15550004444" })], messages: [msg({ chatId: id })] });
+  await b.json(path);
+  await mac.next("open");
+  mac.ws.terminate();
+  await sleep(200);
+  assert.equal((await b.json(path)).loading, false);
+  await reopen();
+  await b.json(path);
+  await mac.next("open");
+  mac.send({ type: "open-failed", chat: id, error: "locked" });
+  await sleep(100);
+  assert.equal((await b.json(`${path}&peek=1`)).loading, false);
+});
+
+test("search asks the Mac, and falls back to what's stored", async () => {
+  const wait = b.json("/api/search?q=pizza");
+  const ask = await mac.next("search");
+  assert.equal(ask.q, "pizza");
+  await mac.post("results", { id: ask.id, hits: [{ guid: "far", chatId: "dm:+15550001111", sender: null, fromMe: true, text: "pizza", date: 1 }] });
+  assert.equal((await wait).results[0].guid, "far");
+  mac.ws.terminate();
+  await sleep(200);
+  assert.equal((await b.json("/api/search?q=50%25")).results.length, 1);
+  assert.equal((await b.json("/api/search?q=5.%25")).results.length, 0);
+  assert.equal((await b.json("/api/search?q=OFF%20(")).results.length, 1);
+  await reopen();
+});
+
+test("names arrive before photos without erasing them", async () => {
+  const photo = Buffer.from("JPG").toString("base64");
+  await mac.ingest({ handles: [{ id: "+15550001111", name: "Sam", avatar: photo, avatarVersion: "v1" }] });
+  await mac.ingest({ handles: [{ id: "+15550001111", name: "Sammy", avatarVersion: "v1" }] });
+  const h = (await b.json("/api/bootstrap")).handles.find((x) => x.id === "+15550001111");
+  assert.deepEqual([h.name, h.avatarVersion], ["Sammy", "v1"]);
+  assert.equal(await (await b.req("/api/avatars/%2B15550001111")).text(), "JPG");
+});
+
+test("the database stays under its limit", async () => {
+  const other = await freshDatabase();
+  const s = await start({ google, limitMb: 2 });
+  const x = browser(s.base);
+  try {
+    assert.equal((await x.json("/api/setup", { method: "POST", body: { pin: PIN, mongoUrl: other.url, googleClientId: "cid", googleClientSecret: "good-secret", ownerEmail: OWNER } })).status, 200);
+    await x.signIn();
+    const link = await linkMac(s.base, x);
+    const m = macClient(s.base, (await (await link.exchange(link.verifier)).json()).token);
+    await m.open();
+    await sleep(100);
+    const ids = ["dm:a@x.co", "dm:b@x.co", "dm:c@x.co"];
+    await m.ingest({ chats: ids.map((id) => chat({ id, guid: id, identifier: id.slice(3) })) });
+    const count = async (id) => {
+      let n = 0, before = "";
+      for (;;) {
+        const { messages } = await x.json(`/api/messages?peek=1&chat=${encodeURIComponent(id)}${before}`);
+        n += messages.length;
+        if (messages.length < 60) return n;
+        before = `&before=${messages[0].date}`;
+      }
+    };
+    for (const id of ids) {
+      await x.json(`/api/messages?chat=${encodeURIComponent(id)}`);
+      await m.next("open");
+      const page = Array.from({ length: 700 }, (_, i) => msg({ guid: `${id}-${i}`, chatId: id, text: "x".repeat(700), date: 1e12 - i * 1000 }));
+      assert.equal((await (await m.ingest({ messages: page, load: { chat: id, done: true } })).json()).stop, false);
+      await sleep(5);
+    }
+    assert.equal(await count(ids[0]), 5, "the conversation opened longest ago shrinks to its last 5");
+    assert.equal(await count(ids[2]), 700, "the one on screen stays whole");
+    // One conversation bigger than the whole limit stops loading instead of overflowing.
+    await x.json(`/api/messages?chat=${encodeURIComponent(ids[0])}`);
+    await m.next("open");
+    let stop = false, pages = 0;
+    for (; !stop && pages < 20; pages++) {
+      const page = Array.from({ length: 300 }, (_, i) => msg({ guid: `big-${pages}-${i}`, chatId: ids[0], text: "y".repeat(700), date: 1e12 - pages * 1e6 - i * 1000 }));
+      ({ stop } = await (await m.ingest({ messages: page, load: { chat: ids[0], done: false } })).json());
+    }
+    assert.ok(stop && pages < 10);
+    const { storage } = await x.json("/api/bootstrap");
+    assert.ok(storage.bytes < storage.limit * 1.15, `${storage.bytes} of ${storage.limit}`);
+    const cleared = await (await m.post("clear", {})).json();
+    assert.ok(cleared.limit === 2 * 1024 ** 2);
+    const after = await x.json("/api/bootstrap");
+    assert.deepEqual([after.chats.length, after.handles.length, after.mac.online], [0, 0, true]);
+    assert.equal((await m.ingest({ chats: [chat()], messages: [msg()] })).status, 200, "it fills up again after clearing");
+    m.ws.terminate();
+  } finally {
+    await s.app.close();
+    await other.drop();
+  }
 });
 
 test("unlinking and signing out cut access", async () => {

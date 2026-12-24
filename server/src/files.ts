@@ -61,6 +61,12 @@ export class Files {
     }
   }
 
+  /** The list of files lives in the database and is cleared along with it. */
+  async clear() {
+    await rm(this.attachments, { recursive: true, force: true });
+    await mkdir(this.attachments, { recursive: true });
+  }
+
   outgoingPath = (id: string) => join(this.outgoing, sha256(id));
   saveOutgoing = (id: string, body: Readable) => this.write(body, this.outgoingPath(id));
   removeOutgoing = (id: string) => rm(this.outgoingPath(id), { force: true });

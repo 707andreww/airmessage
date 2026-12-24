@@ -53,6 +53,29 @@ private func sample(extra: String = "", modern: Bool = true) throws -> ChatDatab
     #expect(try db.newestRow() == 2)
 }
 
+@Test func readsWholeConversationsNewestFirst() throws {
+    let db = try sample(extra: """
+        INSERT INTO message (ROWID,guid,text,date,is_from_me) VALUES (3,'C','third',710000000000000000,1),(4,'G','in the group',720000000000000000,0);
+        INSERT INTO message (ROWID,guid,date,associated_message_guid,associated_message_type) VALUES (5,'R',730000000000000000,'p:0/C',2000),(6,'R2',740000000000000000,'p:0/B',2000);
+        INSERT INTO chat_message_join VALUES (2,3,710000000000000000),(3,4,720000000000000000),(2,5,730000000000000000),(2,6,740000000000000000);
+        """)
+    let all = try db.conversations()
+    #expect(all.map(\.id) == ["dm:+15550001111", "iMessage;+;chat9"])
+    let rows = all[0].rows
+    #expect(Set(rows) == [1, 2])
+    #expect(try db.messages(in: rows, skipping: 0, limit: 3).map(\.guid) == ["R2", "R", "C"])
+    #expect(try db.messages(in: rows, skipping: 3, limit: 3).map(\.guid) == ["A", "B"])
+    #expect(try db.latest(in: rows, count: 2).map(\.guid) == ["C", "A", "R"])
+    #expect(try db.chats().map(\.replied) == [true, false])
+}
+
+@Test func searchesPlainAndArchivedText() throws {
+    let db = try sample()
+    #expect(try db.search("HELLO", limit: 10).map(\.guid) == ["A"])
+    #expect(try db.search("l", limit: 1).map(\.guid) == ["B"])
+    #expect(try db.search("100%", limit: 5).isEmpty)
+}
+
 @Test func readsReactionsRepliesEditsAndUnsends() throws {
     let rows = try sample(extra: """
         INSERT INTO message (ROWID,guid,date,associated_message_guid,associated_message_type,associated_message_emoji) VALUES
@@ -101,6 +124,7 @@ func decodesArchivedText(_ text: String) throws {
 }
 
 @Test func matchesContactsToHandles() {
+    #expect(["(555) 000-1111", "1 555 000 1111", "+44 20 7946 0000", "Pal@Example.com", "72345"].map(Address.international) == ["+15550001111", "+15550001111", "+442079460000", "pal@example.com", "72345"])
     #expect(Address.matchKey("(555) 000-1111") == Address.matchKey("+15550001111"))
     #expect(Address.matchKey("Pal@Example.com") == "pal@example.com")
 }

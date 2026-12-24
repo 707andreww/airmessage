@@ -70,25 +70,31 @@ enum Permission: CaseIterable, Identifiable {
 }
 
 enum AddressBook {
-    /// Names and small photos, only for people who appear in your messages.
-    static func handles(for ids: [String]) -> [Handle] {
-        var people: [String: (name: String, photo: Data?)] = [:]
+    struct Person { let id: String; let name: String?; let photo: Data?; let photoVersion: String? }
+
+    /// Everyone in your messages, plus the numbers and emails of everyone in Contacts.
+    static func people(for ids: [String]) -> [Person] {
+        var known: [String: (name: String, photo: Data?, version: String?)] = [:]
+        var extra: [String: String] = [:]
         if CNContactStore.authorizationStatus(for: .contacts) == .authorized {
             let keys = [CNContactFormatter.descriptorForRequiredKeys(for: .fullName), CNContactPhoneNumbersKey as CNKeyDescriptor,
                         CNContactEmailAddressesKey as CNKeyDescriptor, CNContactThumbnailImageDataKey as CNKeyDescriptor, CNContactOrganizationNameKey as CNKeyDescriptor]
             try? CNContactStore().enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { c, _ in
                 let name = CNContactFormatter.string(from: c, style: .fullName) ?? c.organizationName
                 guard !name.isEmpty else { return }
+                let version = c.thumbnailImageData.map { SHA256.hash(data: $0).prefix(6).map { String(format: "%02x", $0) }.joined() }
                 for address in c.phoneNumbers.map(\.value.stringValue) + c.emailAddresses.map({ $0.value as String }) {
-                    people[Address.matchKey(address)] = (name, c.thumbnailImageData)
+                    let key = Address.matchKey(address)
+                    guard !key.isEmpty else { continue }
+                    known[key] = (name, c.thumbnailImageData, version)
+                    extra[key] = Address.international(address)
                 }
             }
         }
-        return ids.map { id in
-            let person = people[Address.matchKey(id)]
-            let photo = person?.photo.flatMap { $0.count < 200_000 ? $0 : nil }
-            let version = photo.map { SHA256.hash(data: $0).prefix(6).map { String(format: "%02x", $0) }.joined() }
-            return Handle(id: id, name: person?.name, avatar: photo?.base64EncodedString(), avatarVersion: version)
+        for id in ids { extra[Address.matchKey(id)] = nil }
+        return (ids + extra.values.sorted()).map { id in
+            let person = known[Address.matchKey(id)]
+            return Person(id: id, name: person?.name, photo: person?.photo, photoVersion: person?.version)
         }
     }
 }

@@ -41,7 +41,7 @@ export async function buildApp(env: Env) {
     try {
       const files = new Files(db, env.dataDir, env.cacheLimitBytes);
       await files.init();
-      live = { setup, db, store: new Store(db), files };
+      live = { setup, db, store: new Store(db, env.mongoLimitBytes), files };
     } catch (err) {
       await db.close();
       throw err;
@@ -285,6 +285,9 @@ export async function buildApp(env: Env) {
           await db.outbox.updateOne({ _id: String(m.id), status: "sending" }, { $set: { status: m.ok ? "sent" : "failed", error: m.error || null } });
           if (m.ok) await ready().files.removeOutgoing(m.id);
           await outboxChanged();
+        } else if (m.type === "open-failed") {
+          hub.loading.delete(String(m.chat));
+          hub.broadcast({ type: "history", chat: m.chat, done: true, error: m.error || "Your Mac couldn't load the rest" });
         } else if (m.type === "attachment-failed") hub.settle(m.guid, m.error || "That file isn't on your Mac");
       } catch (err) {
         console.error("bad message from the Mac:", (err as Error).message);
@@ -299,14 +302,37 @@ export async function buildApp(env: Env) {
     const batch = req.body;
     const { guids, matched } = await store.ingest(batch);
     if (typeof batch.progress === "number") hub.progress = batch.progress;
-    if (batch.backfill) hub.broadcast({ type: "sync", progress: hub.progress });
+    let room = true;
+    if (batch.messages?.length) room = await store.trim(hub.loading);
+    if (batch.load) {
+      const { chat, done } = batch.load;
+      // A conversation too big to fit stays partly loaded, so opening it later tries again.
+      if (done && room) await store.loaded(chat);
+      if (done || !room) hub.loading.delete(chat);
+      hub.broadcast({ type: "history", chat, done: done || !room, ...(room ? {} : { error: "The rest of this conversation doesn't fit in your storage limit. It's all still on your Mac" }) });
+    } else if (batch.backfill) hub.broadcast({ type: "sync", progress: hub.progress });
     else if (guids.length) {
       const messages = await store.messagesByGuid(guids);
       const chats = (await Promise.all([...new Set(messages.map((m) => m.chatId as string))].map((id) => store.chats(id)))).flat();
       hub.broadcast({ type: "messages", messages, chats, matched });
     }
     if (batch.chats?.length || batch.handles?.length) hub.broadcast({ type: "refresh" });
+    return { ok: true, stop: !room };
+  });
+  app.post<{ Body: { id?: string; hits?: unknown[] } }>("/api/mac/results", async (req) => {
+    await device(req);
+    hub.answer(str(req.body?.id, "id"), Array.isArray(req.body.hits) ? req.body.hits.slice(0, 60) : []);
     return { ok: true };
+  });
+  app.post("/api/mac/clear", async (req) => {
+    await device(req);
+    const { db, files, store } = ready();
+    hub.loading.clear();
+    hub.progress = 0;
+    await db.clear();
+    await files.clear();
+    hub.broadcast({ type: "cleared" });
+    return store.usage();
   });
 
   const header = (req: FastifyRequest, name: string) => {
@@ -336,22 +362,32 @@ export async function buildApp(env: Env) {
   app.get("/api/bootstrap", async (req) => {
     await owner(req);
     const { store, db, setup } = ready();
-    const [chats, handles, outbox, dev] = await Promise.all([
-      store.chats(), store.handles(), store.outbox(),
+    const [chats, handles, outbox, storage, dev] = await Promise.all([
+      store.chats(), store.handles(), store.outbox(), store.usage(),
       db.devices.findOne({}, { projection: { _id: 0, name: 1, createdAt: 1, lastSeen: 1, info: 1 } }),
     ]);
-    return { chats, handles, outbox, owner: setup.ownerEmail, mac: dev ? { ...dev, online: hub.macOnline } : null, progress: hub.progress };
+    return { chats, handles, outbox, owner: setup.ownerEmail, mac: dev ? { ...dev, online: hub.macOnline } : null, progress: hub.progress, storage };
   });
-  app.get<{ Querystring: { chat?: string; before?: string } }>("/api/messages", async (req) => {
+  app.get<{ Querystring: { chat?: string; before?: string; peek?: string } }>("/api/messages", async (req) => {
     await owner(req);
     const before = req.query.before ? Number(req.query.before) : null;
     if (before !== null && !Number.isSafeInteger(before)) throw new HttpError(400, "Bad page position");
-    const messages = await ready().store.messages(str(req.query.chat, "chat"), before, 60);
-    return { messages, more: messages.length === 60 };
+    const { store } = ready();
+    const chat = str(req.query.chat, "chat");
+    // Only the last few messages are kept here until you open a conversation. Then the Mac sends all of it.
+    // A peek is the browser warming its cache, which shouldn't pull whole conversations over.
+    if (!req.query.peek && !hub.loading.has(chat) && (await store.opened(chat)) && hub.macOnline) {
+      hub.loading.add(chat);
+      hub.toMac({ type: "open", chat });
+    }
+    const messages = await store.messages(chat, before, 60);
+    return { messages, more: messages.length === 60 || hub.loading.has(chat), loading: hub.loading.has(chat) };
   });
   app.get<{ Querystring: { q?: string } }>("/api/search", async (req) => {
     await owner(req);
-    return { results: await ready().store.search(str(req.query.q, "Search", 200)) };
+    const q = str(req.query.q, "Search", 200);
+    // The Mac has every message. What's stored here is the fallback for when it's asleep.
+    return { results: (await hub.ask<object[]>({ type: "search", q })) ?? (await ready().store.search(q)) };
   });
   app.post<{ Body: { chat?: string } }>("/api/read", async (req) => {
     await owner(req);

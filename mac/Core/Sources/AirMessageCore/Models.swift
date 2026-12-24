@@ -9,6 +9,8 @@ public struct Chat: Codable, Hashable, Sendable {
     public var isGroup: Bool
     public var service: String
     public var participants: [String]
+    /// Whether you've ever written back.
+    public var replied: Bool
 }
 
 public struct Attachment: Codable, Hashable, Sendable {
@@ -62,7 +64,26 @@ public struct Handle: Codable, Hashable, Sendable {
     }
 }
 
+/// A message found by searching.
+public struct Hit: Codable, Hashable, Sendable {
+    public var guid: String
+    public var chatId: String
+    public var sender: String?
+    public var fromMe: Bool
+    public var text: String
+    public var date: Int
+}
+
 public enum Address {
+    /// Turns a number from Contacts into the form Messages uses. Ten digits are taken as a US number.
+    public static func international(_ s: String) -> String {
+        if s.contains("@") { return s.lowercased() }
+        let digits = s.filter { $0.isASCII && $0.isNumber }
+        if s.trimmingCharacters(in: .whitespaces).hasPrefix("+") { return "+" + digits }
+        if digits.count == 10 { return "+1" + digits }
+        return digits.count == 11 && digits.hasPrefix("1") ? "+" + digits : digits
+    }
+
     /// Messages stores emails in whatever case they were typed.
     public static func normalize(_ s: String) -> String { s.contains("@") ? s.lowercased() : s }
 

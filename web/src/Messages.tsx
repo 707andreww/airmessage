@@ -5,6 +5,7 @@ import { applyPrefs, loadPrefs, savePrefs, type Prefs } from "./prefs";
 import { Avatar } from "./Avatar";
 import { Compose, Thread, type ThreadHandle } from "./Thread";
 import { Settings } from "./Settings";
+import { cachedPage, clearCache, saveList, savePage, warm, type Page } from "./cache";
 
 type View = { kind: "chat"; id: string; at?: number } | { kind: "new" } | null;
 type Event =
@@ -13,6 +14,8 @@ type Event =
   | { type: "mac"; online: boolean }
   | { type: "sync"; progress: number }
   | { type: "read"; chat: string }
+  | { type: "history"; chat: string; done: boolean; error?: string }
+  | { type: "cleared" }
   | { type: "refresh" };
 
 export function Messages({ onSignedOut }: { onSignedOut: () => void }) {
@@ -23,15 +26,40 @@ export function Messages({ onSignedOut }: { onSignedOut: () => void }) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [settings, setSettings] = useState(false);
+  const [strangers, setStrangers] = useState(false);
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
   const thread = useRef<ThreadHandle>(null);
   const live = useRef({ view, prefs, people: new People([]) });
   const people = useMemo(() => new People(data?.handles ?? []), [data?.handles]);
   live.current = { view, prefs, people };
 
+  const answered = useRef(false);
+  // Shows what this browser saved last time while the server is still answering.
+  useEffect(() => { void warm().then((old) => { if (old && !answered.current) setData((d) => d ?? old); }); }, []);
+  // Fetches the newest page of the conversations you're most likely to open next.
+  const warmed = useRef(new Map<string, number>());
+  useEffect(() => {
+    if (!data || !answered.current) return;
+    let stopped = false;
+    const t = setTimeout(async () => {
+      for (const c of data.chats.slice(0, 25)) {
+        if (stopped) return;
+        if (warmed.current.get(c.id) === c.lastDate) continue;
+        const have = cachedPage(c.id);
+        warmed.current.set(c.id, c.lastDate);
+        if (have?.messages.at(-1)?.date === c.lastDate) continue;
+        await api<Page>(`/api/messages?peek=1&chat=${encodeURIComponent(c.id)}`).then((p) => savePage(c.id, p), () => warmed.current.delete(c.id));
+      }
+    }, 600);
+    return () => { stopped = true; clearTimeout(t); };
+  }, [data?.chats]);
+
   const refresh = useCallback(async () => {
     try {
-      setData(await api<Bootstrap>("/api/bootstrap"));
+      const fresh = await api<Bootstrap>("/api/bootstrap");
+      answered.current = true;
+      setData(fresh);
+      saveList(fresh);
       setError("");
     } catch (e) {
       if ((e as ApiError).status === 401) onSignedOut();
@@ -45,15 +73,30 @@ export function Messages({ onSignedOut }: { onSignedOut: () => void }) {
   }, []);
 
   useEffect(() => {
-    let ws: WebSocket, retry = 0, stopped = false, timer = 0, syncTimer = 0;
+    let ws: WebSocket, retry = 0, stopped = false, timer = 0, syncTimer = 0, refreshTimer = 0;
     const handle = (e: Event) => {
-      if (e.type === "refresh") return void refresh();
-      if (e.type === "sync") {
-        setData((d) => d && { ...d, progress: e.progress });
-        // History arrives in hundreds of batches, so redraw the list at most every few seconds.
-        syncTimer ||= window.setTimeout(() => { syncTimer = 0; void refresh(); }, 2500);
+      if (e.type === "refresh") {
+        // Contacts arrive in several batches at once. One reload covers them all.
+        refreshTimer ||= window.setTimeout(() => { refreshTimer = 0; void refresh(); }, 250);
         return;
       }
+      if (e.type === "cleared") {
+        void clearCache();
+        warmed.current.clear();
+        setView(null);
+        return void refresh();
+      }
+      if (e.type === "history") {
+        if (live.current.view?.kind === "chat" && live.current.view.id === e.chat) thread.current?.history(e.done, e.error);
+        return;
+      }
+      if (e.type === "sync") {
+        setData((d) => d && { ...d, progress: e.progress });
+        // Many batches arrive at once, so redraw the list about once a second.
+        syncTimer ||= window.setTimeout(() => { syncTimer = 0; void refresh(); }, 1000);
+        return;
+      }
+      if (e.type === "mac" && e.online) thread.current?.reload();
       if (e.type === "messages") {
         const { view, prefs, people } = live.current;
         thread.current?.receive(e.messages);
@@ -99,7 +142,7 @@ export function Messages({ onSignedOut }: { onSignedOut: () => void }) {
       };
     };
     open();
-    return () => { stopped = true; clearTimeout(timer); clearTimeout(syncTimer); ws.close(); };
+    return () => { stopped = true; clearTimeout(timer); clearTimeout(syncTimer); clearTimeout(refreshTimer); ws.close(); };
   }, [refresh, markRead]);
   const seen = useRef(new Set<string>());
 
@@ -128,7 +171,8 @@ export function Messages({ onSignedOut }: { onSignedOut: () => void }) {
   if (!data) return error ? <main className="entry"><div className="glass card"><p className="alert">{error}.</p><button className="btn" onClick={refresh}>Try again</button></div></main> : null;
 
   const q = query.trim().toLowerCase();
-  const chats = q ? data.chats.filter((c) => people.title(c).toLowerCase().includes(q) || c.participants.some((p) => p.includes(q) || people.name(p).toLowerCase().includes(q))) : data.chats;
+  const chats = q ? data.chats.filter((c) => people.title(c).toLowerCase().includes(q) || c.participants.some((p) => p.includes(q) || people.name(p).toLowerCase().includes(q))) : data.chats.filter((c) => people.unknown(c) === strangers);
+  const unknownUnread = data.chats.filter((c) => c.unread && people.unknown(c)).length;
   const syncing = data.mac?.online && data.progress > 0 && data.progress < 1;
 
   return (
@@ -144,6 +188,10 @@ export function Messages({ onSignedOut }: { onSignedOut: () => void }) {
           <input type="search" placeholder="Search" aria-label="Search messages and people" value={query} onChange={(e) => setQuery(e.target.value)} />
           {query && <button className="icon small" aria-label="Clear search" onClick={() => setQuery("")}><X /></button>}
         </div>
+        {!q && <div className="segmented tabs" role="radiogroup" aria-label="Show">
+          <button role="radio" aria-checked={!strangers} onClick={() => setStrangers(false)}>Known</button>
+          <button role="radio" aria-checked={strangers} onClick={() => setStrangers(true)}>Unknown senders{unknownUnread > 0 && <i className="count" aria-label={`${unknownUnread} unread`}>{unknownUnread > 99 ? "99+" : unknownUnread}</i>}</button>
+        </div>}
         <div className="list">
           {q && chats.length > 0 && <h2>Conversations</h2>}
           {chats.map((c) => (
@@ -171,11 +219,11 @@ export function Messages({ onSignedOut }: { onSignedOut: () => void }) {
             );
           })}
           {q.length > 1 && !chats.length && hits?.length === 0 && <p className="empty">Nothing matches “{query.trim()}”.</p>}
-          {!q && !chats.length && <p className="empty">{data.mac ? "Your conversations will show up here as your Mac sends them." : "No conversations yet."}</p>}
+          {!q && !chats.length && <p className="empty">{strangers ? "No one here. People who aren't in your contacts, and who you haven't written back to, show up here." : data.mac ? "Your conversations will show up here as your Mac sends them." : "No conversations yet."}</p>}
         </div>
         <button className="status" onClick={() => setSettings(true)}>
           <i className={!connected ? "dot warn" : data.mac?.online ? "dot on" : "dot"} />
-          {!connected ? "Reconnecting…" : !data.mac ? "No Mac linked" : syncing ? `Loading history, ${Math.round(data.progress * 100)}%` : data.mac.online ? `${data.mac.name} is connected` : `Mac offline, last seen ${ago(data.mac.lastSeen)}`}
+          {!connected ? "Reconnecting…" : !data.mac ? "No Mac linked" : syncing ? `Copying recent messages, ${Math.round(data.progress * 100)}%` : data.mac.online ? `${data.mac.name} is connected` : `Mac offline, last seen ${ago(data.mac.lastSeen)}`}
           {syncing && <span className="bar"><span style={{ transform: `scaleX(${data.progress})` }} /></span>}
         </button>
       </nav>
