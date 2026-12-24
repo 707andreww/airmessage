@@ -47,12 +47,13 @@ export async function fakeGoogle() {
   return g;
 }
 
-export async function start({ port = 18000 + Math.floor(Math.random() * 2000), google, dataDir = mkdtempSync(join(tmpdir(), "am-")), webDir } = {}) {
+export async function start({ port = 18000 + Math.floor(Math.random() * 2000), google, dataDir = mkdtempSync(join(tmpdir(), "am-")), webDir, limitMb } = {}) {
   const { buildApp } = await import("../dist/app.js");
   const { readEnv } = await import("../dist/config.js");
   const base = `http://localhost:${port}`;
   const env = readEnv({ PORT: port, PUBLIC_URL: base, DATA_DIR: dataDir, SETUP_PIN: PIN, GOOGLE_AUTH_URL: `${google.base}/auth`, GOOGLE_TOKEN_URL: `${google.base}/token` });
   if (webDir) env.webDir = webDir;
+  if (limitMb) env.mongoLimitBytes = limitMb * 1024 ** 2;
   const app = await buildApp(env);
   await app.listen({ port, host: "127.0.0.1" });
   return { app, base, port, dataDir };
@@ -113,14 +114,19 @@ export function macClient(base, token) {
     else received.push(m);
   });
   return {
-    ws, auth,
+    ws, auth, token,
     open: () => new Promise((r, j) => { ws.on("open", () => { ws.send(JSON.stringify({ type: "hello", info: { macos: "27" } })); r(); }); ws.on("error", j); }),
     send: (m) => ws.send(JSON.stringify(m)),
     next(type) {
       const i = received.findIndex((m) => m.type === type);
       if (i >= 0) return Promise.resolve(received.splice(i, 1)[0]);
-      return new Promise((resolve, reject) => { waiters.push({ type, resolve }); setTimeout(() => reject(new Error(`no ${type}`)), 4000).unref(); });
+      return new Promise((resolve, reject) => {
+        const w = { type, resolve };
+        waiters.push(w);
+        setTimeout(() => { if (waiters.includes(w)) waiters.splice(waiters.indexOf(w), 1); reject(new Error(`no ${type}`)); }, 4000).unref();
+      });
     },
+    post: (path, b) => fetch(`${base}/api/mac/${path}`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(b) }),
     ingest: (b) => fetch(`${base}/api/mac/ingest`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(b) }),
   };
 }

@@ -55,7 +55,12 @@ try {
   const boot = () => b.json("/api/bootstrap");
   const page = async () => (await b.json("/api/messages?chat=dm:%2B15550001111")).messages;
   await until("the Mac connects", async () => (await boot()).mac?.online);
-  await until("all 1000 old messages arrive", async () => (await b.json(`/api/messages?chat=dm:%2B15550001111&before=${now - 86400000 + 2000}`)).messages[0]?.guid === "old1" && (await boot()).progress === 1);
+  await until("only the last 5 messages are copied", async () => (await boot()).progress === 1 && (await b.json("/api/messages?peek=1&chat=dm:%2B15550001111")).messages.length >= 5);
+  assert.equal((await boot()).chats[0].replied, false);
+  await page();
+  await until("opening it brings all 1000", async () => (await b.json(`/api/messages?chat=dm:%2B15550001111&before=${now - 86400000 + 2000}`)).messages[0]?.guid === "old1");
+  assert.equal((await b.json("/api/search?q=message%20777")).results[0].guid, "old777");
+  console.log("ok search finds an old message on the Mac");
 
   sql(`BEGIN; INSERT INTO message (ROWID,guid,text,handle_id,date,is_read,cache_has_attachments) VALUES (1001,'new1','live one',1,${apple(Date.now())},0,1);
     INSERT INTO chat_message_join VALUES (1,1001,${apple(Date.now())});

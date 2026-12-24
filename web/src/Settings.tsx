@@ -40,6 +40,7 @@ export function Settings({ data, prefs, onPrefs, onClose, onSignedOut }: { data:
             <p className="pairline"><i className={data.mac.online ? "dot on" : "dot"} /><b>{data.mac.name}</b> {data.mac.online ? "Connected" : `Last seen ${ago(data.mac.lastSeen)}`}{data.mac.info.macos && ` · macOS ${data.mac.info.macos}`}</p>
             {unlinking ? <div className="confirm"><p>Your Mac stops syncing until you connect it again. Messages already here stay.</p><button className="btn danger" onClick={() => act(api("/api/mac", "DELETE"), () => setUnlinking(false))}>Unlink Mac</button><button className="btn quiet" onClick={() => setUnlinking(false)}>Keep it</button></div>
               : <button className="btn" onClick={() => setUnlinking(true)}>Unlink Mac</button>}
+            <p className="hint">Using {(data.storage.bytes / 1024 ** 2).toFixed(1)} of {Math.round(data.storage.limit / 1024 ** 2)} MB. You can clear it from the Mac app.</p>
           </> : <a className="btn" href={MAC_APP_URL}>Download the Mac app</a>}
         </section>
         <section>

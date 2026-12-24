@@ -11,6 +11,7 @@ final class AppModel {
     private(set) var status: SyncStatus = .connecting
     private(set) var granted: [Permission: Bool] = [:]
     private(set) var linking = false
+    private(set) var clearing = false
     var error: String?
 
     var serverAddress: String { didSet { UserDefaults.standard.set(serverAddress, forKey: "server") } }
@@ -92,6 +93,24 @@ final class AppModel {
         SyncEngine.forgetProgress()
         token = nil
         linked = false
+    }
+
+    /// Empties the server's copy, then starts it over with contacts and the latest messages.
+    func clearDatabase() async {
+        guard let token, let url = serverURL, !clearing else { return }
+        clearing = true
+        error = nil
+        let running = engine
+        running?.cancel()
+        await running?.value
+        do {
+            try await Server(base: url, token: token).post("/api/mac/clear", [String: String]())
+            SyncEngine.forgetProgress()
+        } catch {
+            self.error = "Couldn't clear the database: \(error.localizedDescription)"
+        }
+        clearing = false
+        startEngine()
     }
 
     func openWeb() { if let url = serverURL { NSWorkspace.shared.open(url) } }

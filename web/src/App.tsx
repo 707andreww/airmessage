@@ -3,6 +3,7 @@ import { api, type ServerState } from "./lib";
 import { Setup } from "./Setup";
 import { Authorize, SignIn } from "./Entry";
 import { Messages } from "./Messages";
+import { clearCache } from "./cache";
 
 export function App() {
   const [state, setState] = useState<ServerState | null>(null);
@@ -12,6 +13,7 @@ export function App() {
     api<ServerState>("/api/state").then(setState, (e) => setError(e.message));
   }, []);
   useEffect(load, [load]);
+  const signedOut = useCallback(() => { void clearCache().then(load); }, [load]);
 
   const grant = new URLSearchParams(location.search).get("authorize");
   return (
@@ -23,7 +25,7 @@ export function App() {
         : !state.ready ? <Setup state={state} onDone={load} />
         : !state.signedIn ? <SignIn />
         : grant ? <Authorize grant={grant} />
-        : <Messages onSignedOut={load} />}
+        : <Messages onSignedOut={signedOut} />}
     </>
   );
 }

@@ -19,6 +19,8 @@ struct Batch: Encodable {
     var messages: [Message]?
     var backfill: Bool?
     var progress: Double?
+    var load: Load?
+    struct Load: Encodable { let chat: String; let done: Bool }
 }
 
 /// Talks to the AirMessage server on behalf of this Mac.
@@ -46,6 +48,13 @@ struct Server: Sendable {
         let (data, response) = try await Self.session.upload(for: r, from: JSONEncoder().encode(body))
         try Self.check(response, data)
         return data
+    }
+
+    /// Sends a batch. Returns false when the server has run out of room.
+    @discardableResult
+    func ingest(_ batch: Batch) async throws -> Bool {
+        struct Answer: Decodable { let stop: Bool? }
+        return try await JSONDecoder().decode(Answer.self, from: post("/api/mac/ingest", batch)).stop != true
     }
 
     func upload(attachment guid: String, file: URL, name: String, mime: String) async throws {

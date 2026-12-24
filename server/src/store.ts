@@ -4,7 +4,7 @@ import { HttpError } from "./util.js";
 
 export interface MacChat {
   id: string; guid: string; identifier: string; name: string | null;
-  isGroup: boolean; service: string; participants: string[];
+  isGroup: boolean; service: string; participants: string[]; replied?: boolean;
 }
 export interface MacHandle { id: string; name: string | null; avatar: string | null; avatarVersion: string | null }
 export interface MacMessage {
@@ -15,10 +15,14 @@ export interface MacMessage {
   attachments: { guid: string; name: string; mime: string; size: number; sticker: boolean }[];
   reaction: { target: string; type: string; emoji: string | null; removed: boolean } | null;
 }
-export interface Batch { chats?: MacChat[]; handles?: MacHandle[]; messages?: MacMessage[]; backfill?: boolean; progress?: number }
+export interface Batch { chats?: MacChat[]; handles?: MacHandle[]; messages?: MacMessage[]; backfill?: boolean; progress?: number; load?: { chat: string; done: boolean } }
 
 const DUPLICATE_KEY = 11000;
 const SENT_VISIBLE_MS = 10 * 60_000;
+/** How many messages a conversation keeps when it isn't stored in full. */
+const KEEP = 5;
+/** Indexes need room too, so documents get this much of the limit. */
+const DATA_SHARE = 0.75;
 
 function toDoc(m: MacMessage): Omit<MessageDoc, "_id"> {
   // Swift leaves empty fields out of its JSON, so every one gets an explicit null here.
@@ -31,7 +35,9 @@ function toDoc(m: MacMessage): Omit<MessageDoc, "_id"> {
 }
 
 export class Store {
-  constructor(public db: Db) {}
+  private trimming: Promise<boolean> | null = null;
+  private measured = { at: 0, bytes: 0 };
+  constructor(public db: Db, public limit: number) {}
 
   /** Saves a batch from the Mac. Every write can be repeated, so a batch that fails halfway is simply sent again. */
   async ingest(batch: Batch): Promise<{ guids: string[]; matched: string[] }> {
@@ -40,13 +46,14 @@ export class Store {
     if (batch.handles?.length)
       await db.handles.bulkWrite(batch.handles.map((h) => ({ updateOne: {
         filter: { _id: h.id }, upsert: true,
-        update: { $set: { name: h.name ?? null, avatar: h.avatar ? new Binary(Buffer.from(h.avatar, "base64")) : null, avatarVersion: h.avatarVersion ?? null } },
+        // Names come first and photos follow. A version without a photo means the photo is still on its way.
+        update: { $set: { name: h.name ?? null, ...(h.avatarVersion && !h.avatar ? {} : { avatar: h.avatar ? new Binary(Buffer.from(h.avatar, "base64")) : null, avatarVersion: h.avatarVersion ?? null }) } },
       } })));
     if (batch.chats?.length)
       await db.chats.bulkWrite(batch.chats.map((c) => ({ updateOne: {
         filter: { _id: c.id }, upsert: true,
         update: {
-          $set: { guid: c.guid, identifier: c.identifier, name: c.name || null, isGroup: c.isGroup, service: c.service, participants: c.participants },
+          $set: { guid: c.guid, identifier: c.identifier, name: c.name || null, isGroup: c.isGroup, service: c.service, participants: c.participants, replied: c.replied ?? true },
           $setOnInsert: { lastDate: 0, webReadAt: 0 },
         },
       } })));
@@ -81,7 +88,7 @@ export class Store {
     const latest = new Map<string, ReactionDoc>();
     for (const m of messages) {
       const r = m.reaction!, sender = m.fromMe ? "me" : (m.sender ?? "?"), _id = `${r.target}|${sender}`;
-      if ((latest.get(_id)?.date ?? -1) <= m.date) latest.set(_id, { _id, target: r.target, sender, type: r.type, emoji: r.emoji ?? null, removed: r.removed, date: m.date });
+      if ((latest.get(_id)?.date ?? -1) <= m.date) latest.set(_id, { _id, chatId: m.chatId, target: r.target, sender, type: r.type, emoji: r.emoji ?? null, removed: r.removed, date: m.date });
     }
     if (!latest.size) return [];
     const ops: AnyBulkWriteOperation<ReactionDoc>[] = [...latest.values()].map(({ _id, ...set }) => ({
@@ -108,7 +115,7 @@ export class Store {
       { $lookup: { from: "messages", localField: "_id", foreignField: "chatId", let: { seen: "$webReadAt" }, as: "unread", pipeline: [
         { $match: { unread: true, $expr: { $gt: ["$date", "$$seen"] } } }, { $count: "n" },
       ] } },
-      { $project: { _id: 0, id: "$_id", identifier: 1, name: 1, isGroup: 1, service: 1, participants: 1, lastDate: 1,
+      { $project: { _id: 0, id: "$_id", identifier: 1, name: 1, isGroup: 1, service: 1, participants: 1, lastDate: 1, replied: { $ifNull: ["$replied", true] },
         last: { $ifNull: [{ $first: "$last" }, null] }, unread: { $ifNull: [{ $first: "$unread.n" }, 0] } } },
     ]).toArray();
   }
@@ -139,6 +146,52 @@ export class Store {
   async messages(chatId: string, before: number | null, limit: number) {
     const rows = await this.db.messages.find({ chatId, ...(before === null ? {} : { date: { $lt: before } }) }).sort({ date: -1 }).limit(limit).toArray();
     return this.decorate(rows.reverse());
+  }
+
+  /** Called when you open a conversation. Returns whether the rest of it still has to come from the Mac. */
+  async opened(chatId: string): Promise<boolean> {
+    const chat = await this.db.chats.findOneAndUpdate({ _id: chatId }, { $set: { openedAt: Date.now() } });
+    return !!chat && !chat.full;
+  }
+  async loaded(chatId: string) {
+    await this.db.chats.updateOne({ _id: chatId }, { $set: { full: true } });
+  }
+
+  async usage() {
+    if (Date.now() - this.measured.at > 15_000) await this.measure();
+    return { bytes: this.measured.bytes, limit: this.limit };
+  }
+  private async measure() {
+    const { data, index } = await this.db.size();
+    this.measured = { at: Date.now(), bytes: data + index };
+    return data;
+  }
+
+  /** Makes room when the database nears its limit. Returns false if there's still not enough. */
+  trim(loading: ReadonlySet<string>): Promise<boolean> {
+    return (this.trimming ??= this.shrink(loading).finally(() => (this.trimming = null)));
+  }
+  private async shrink(loading: ReadonlySet<string>): Promise<boolean> {
+    const most = this.limit * DATA_SHARE;
+    if ((await this.measure()) <= most) return true;
+    const big = await this.db.messages.aggregate<{ _id: string; n: number }>([{ $group: { _id: "$chatId", n: { $sum: 1 } } }, { $match: { n: { $gt: KEEP } } }]).toArray();
+    const opened = new Map((await this.db.chats.find({ _id: { $in: big.map((c) => c._id) } }, { projection: { openedAt: 1 } }).toArray()).map((c) => [c._id, c.openedAt ?? 0]));
+    // Whatever you opened longest ago goes first. A conversation that's loading right now is left alone.
+    const order = big.filter((c) => !loading.has(c._id)).sort((a, b) => (opened.get(a._id) ?? 0) - (opened.get(b._id) ?? 0));
+    // Goes a little below the limit, so this doesn't run again on the very next message.
+    for (const { _id } of order) {
+      await this.keepLast(_id);
+      if ((await this.measure()) <= most * 0.85) break;
+    }
+    return (await this.measure()) <= most;
+  }
+  private async keepLast(chatId: string) {
+    const { db } = this;
+    // Marked first: if this stops halfway, the conversation is fetched again rather than shown with a gap.
+    await db.chats.updateOne({ _id: chatId }, { $unset: { full: "" } });
+    const kept = (await db.messages.find({ chatId }, { projection: { _id: 1 } }).sort({ date: -1 }).limit(KEEP).toArray()).map((m) => m._id);
+    await db.messages.deleteMany({ chatId, _id: { $nin: kept } });
+    await db.reactions.deleteMany({ chatId, target: { $nin: kept } });
   }
 
   async messagesByGuid(guids: string[]) {

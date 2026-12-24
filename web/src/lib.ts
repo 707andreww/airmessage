@@ -7,7 +7,7 @@ export interface Message {
   replyPreview: { guid: string; text: string | null; fromMe: boolean; sender: string | null; attachments: number } | null;
 }
 export interface Chat {
-  id: string; identifier: string; name: string | null; isGroup: boolean; service: string; participants: string[]; lastDate: number; unread: number;
+  id: string; identifier: string; name: string | null; isGroup: boolean; service: string; participants: string[]; lastDate: number; unread: number; replied: boolean;
   last: { text: string | null; fromMe: boolean; sender: string | null; retracted: boolean; mime: string | null; attachments: number } | null;
 }
 export interface Handle { id: string; name: string | null; avatarVersion: string | null }
@@ -16,7 +16,7 @@ export interface Outgoing {
   status: "queued" | "sending" | "sent" | "failed"; error: string | null; createdAt: number;
 }
 export interface Mac { name: string; online: boolean; createdAt: number; lastSeen: number; info: { macos?: string; version?: string } }
-export interface Bootstrap { chats: Chat[]; handles: Handle[]; outbox: Outgoing[]; owner: string; mac: Mac | null; progress: number }
+export interface Bootstrap { chats: Chat[]; handles: Handle[]; outbox: Outgoing[]; owner: string; mac: Mac | null; progress: number; storage: { bytes: number; limit: number } }
 export interface SearchHit { guid: string; chatId: string; sender: string | null; fromMe: boolean; text: string; date: number }
 export interface ServerState { ready: boolean; signedIn: boolean; redirectUri?: string }
 
@@ -64,6 +64,8 @@ export class People {
     const v = this.map.get(id)?.avatarVersion;
     return v ? `/api/avatars/${encodeURIComponent(id)}?v=${v}` : null;
   };
+  /** Someone who isn't in your contacts and who you've never written back to. */
+  unknown = (c: Chat) => !c.replied && !c.participants.some((p) => this.map.get(p)?.name);
   title = (c: Chat) =>
     c.name || (c.isGroup ? c.participants.map(this.first).join(", ") || "Group" : this.name(c.identifier));
 }

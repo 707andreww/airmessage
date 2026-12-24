@@ -10,6 +10,8 @@ export interface Env {
   setupPin: string;
   webDir: string;
   cacheLimitBytes: number;
+  /** The most the database may hold. Conversations opened longest ago shrink back to their last few messages. */
+  mongoLimitBytes: number;
   googleAuthUrl: string;
   googleTokenUrl: string;
 }
@@ -31,6 +33,7 @@ export function readEnv(e: NodeJS.ProcessEnv = process.env): Env {
     setupPin: (e.SETUP_PIN ?? "").trim(),
     webDir: e.WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname,
     cacheLimitBytes: Number(e.ATTACHMENT_CACHE_GB ?? 5) * 1024 ** 3,
+    mongoLimitBytes: Number(e.MONGO_LIMIT_MB ?? 50) * 1024 ** 2,
     googleAuthUrl: e.GOOGLE_AUTH_URL ?? "https://accounts.google.com/o/oauth2/v2/auth",
     googleTokenUrl: e.GOOGLE_TOKEN_URL ?? "https://oauth2.googleapis.com/token",
   };

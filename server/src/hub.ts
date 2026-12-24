@@ -1,11 +1,15 @@
 import type { WebSocket } from "ws";
-import { HttpError } from "./util.js";
+import { HttpError, token } from "./util.js";
 
 /** Tracks the one live Mac connection and every open browser tab. */
 export class Hub {
   private mac: { id: string; ws: WebSocket } | null = null;
   private webs = new Map<WebSocket, string>();
   private waiting = new Map<string, { resolve: () => void; reject: (e: Error) => void; promise: Promise<void> }>();
+  /** Requests the Mac answers with a separate POST, by ID. */
+  private questions = new Map<string, (answer: unknown) => void>();
+  /** Conversations the Mac is sending in full right now. */
+  loading = new Set<string>();
   progress = 0;
 
   get macOnline() {
@@ -14,6 +18,7 @@ export class Hub {
 
   attachMac(id: string, ws: WebSocket) {
     this.mac?.ws.close(4000, "replaced by a newer connection");
+    this.loading.clear();
     this.mac = { id, ws };
     this.broadcast({ type: "mac", online: true });
   }
@@ -21,6 +26,8 @@ export class Hub {
   detachMac(ws: WebSocket) {
     if (this.mac?.ws !== ws) return;
     this.mac = null;
+    this.loading.clear();
+    for (const id of [...this.questions.keys()]) this.answer(id, null);
     for (const guid of [...this.waiting.keys()]) this.settle(guid, "Your Mac went offline");
     this.broadcast({ type: "mac", online: false });
   }
@@ -60,6 +67,21 @@ export class Hub {
     const timer = setTimeout(() => this.settle(guid, "Your Mac took too long to send that file"), 90_000);
     promise.catch(() => {}).finally(() => clearTimeout(timer));
     return promise;
+  }
+
+  /** Asks the Mac something. Resolves to null if it's offline or takes too long. */
+  ask<T>(msg: object, seconds = 12): Promise<T | null> {
+    const id = token(9);
+    if (!this.toMac({ ...msg, id })) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => this.answer(id, null), seconds * 1000);
+      this.questions.set(id, (a) => { clearTimeout(timer); resolve(a as T | null); });
+    });
+  }
+
+  answer(id: string, value: unknown) {
+    this.questions.get(id)?.(value);
+    this.questions.delete(id);
   }
 
   settle(guid: string, error?: string) {

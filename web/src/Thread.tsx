@@ -2,17 +2,21 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffec
 import { ArrowDown, ArrowUp, ChevronLeft, Download, FileText, Paperclip, Reply, X } from "lucide-react";
 import { api, clock, dayLabel, fileSize, formatAddress, sendFile, sendText, type Attachment, type Chat, type Message, type Outgoing, type People, type Target } from "./lib";
 import { Avatar, Face } from "./Avatar";
+import { cachedPage, savePage, type Page } from "./cache";
 
-export interface ThreadHandle { receive: (m: Message[]) => void; reload: () => void }
+export interface ThreadHandle { receive: (m: Message[]) => void; reload: () => void; history: (done: boolean, error?: string) => void }
 interface Props { chat: Chat; at?: number; people: People; outbox: Outgoing[]; macOnline: boolean; onBack: () => void; onLatest: () => void }
-type Page = { messages: Message[]; more: boolean };
 
 const REACTIONS: Record<string, string> = { love: "❤️", like: "👍", dislike: "👎", laugh: "😂", emphasize: "‼️", question: "❓" };
 const HOUR = 3600_000;
 
 export const Thread = forwardRef<ThreadHandle, Props>(function Thread({ chat, at, people, outbox, macOnline, onBack, onLatest }, ref) {
-  const [messages, setMessages] = useState<Message[] | null>(null);
+  const [saved] = useState(() => (at ? undefined : cachedPage(chat.id)));
+  const [messages, setMessages] = useState<Message[] | null>(saved?.messages ?? null);
   const [more, setMore] = useState(false);
+  const [filling, setFilling] = useState(false);
+  const shown = useRef(messages);
+  shown.current = messages;
   const [error, setError] = useState("");
   const [zoom, setZoom] = useState<Attachment | null>(null);
   const [away, setAway] = useState(false);
@@ -25,12 +29,36 @@ export const Thread = forwardRef<ThreadHandle, Props>(function Thread({ chat, at
   const url = `/api/messages?chat=${encodeURIComponent(chat.id)}`;
 
   const load = useCallback(() => {
-    api<Page>(at ? `${url}&before=${at + 1}` : url).then((p) => { setMessages(p.messages); setMore(p.more); setError(""); }, (e) => setError(e.message));
+    api<Page & { loading: boolean }>(at ? `${url}&before=${at + 1}` : url).then((p) => {
+      setMessages((old) => {
+        // Keeps anything older that's already on screen, as long as the two join up without a gap.
+        const joins = !at && old?.length && p.messages.length && old.at(-1)!.date >= p.messages[0]!.date;
+        const from = p.messages[0]?.date ?? 0;
+        return joins ? [...old.filter((m) => m.date < from), ...p.messages] : p.messages;
+      });
+      setMore(p.more);
+      setFilling(p.loading);
+      setError("");
+    }, (e) => setError(e.message));
   }, [url, at]);
+  useEffect(() => { if (!at && messages?.length) savePage(chat.id, { messages, more }); }, [messages, more, chat.id, at]);
   useEffect(load, [load]);
 
   useImperativeHandle(ref, () => ({
     reload: load,
+    history(done, problem) {
+      setFilling(!done);
+      if (problem) setError(problem);
+      const now = shown.current;
+      if (at) {
+        // A search result can be anywhere in the conversation, so wait for its part to arrive.
+        if (now?.at(-1)?.date !== at) load();
+      } else if (!now || now.length < 60) load();
+      else {
+        setMore(true);
+        if (scroller.current!.scrollTop < 500) void latest.current.older();
+      }
+    },
     receive(incoming) {
       setMessages((old) => {
         if (!old) return old;
@@ -42,13 +70,18 @@ export const Thread = forwardRef<ThreadHandle, Props>(function Thread({ chat, at
     },
   }), [load, chat.id, at]);
 
-  async function older() {
-    if (loading.current || !more || !messages?.length) return;
+  const latest = useRef({ older });
+  latest.current = { older };
+  async function older(): Promise<void> {
+    if (loading.current || !messages?.length) return;
     loading.current = true;
     try {
       const p = await api<Page>(`${url}&before=${messages[0]!.date}`);
       keep.current = scroller.current!.scrollHeight - scroller.current!.scrollTop;
-      setMessages((old) => [...p.messages, ...(old ?? [])]);
+      setMessages((old) => {
+        const have = new Set(old?.map((m) => m.guid));
+        return [...p.messages.filter((m) => !have.has(m.guid)), ...(old ?? [])];
+      });
       setMore(p.more);
     } catch (e) {
       setError((e as Error).message);
@@ -74,7 +107,7 @@ export const Thread = forwardRef<ThreadHandle, Props>(function Thread({ chat, at
     else if (el.scrollTop < lastTop.current - 1) stick.current = false;
     lastTop.current = el.scrollTop;
     setAway(!stick.current);
-    if (el.scrollTop < 500) void older();
+    if (el.scrollTop < 500 && more) void older();
   }
 
   const lastMine = messages?.findLast((m) => m.fromMe && !m.itemType)?.guid;
@@ -106,7 +139,8 @@ export const Thread = forwardRef<ThreadHandle, Props>(function Thread({ chat, at
       <div className="scroll" ref={scroller} onScroll={onScroll} tabIndex={0} aria-label="Messages">
         <div className="messages" ref={content}>
           {error && <p className="alert" role="alert">{error}. <button className="link" onClick={load}>Try again</button></p>}
-          {messages?.length === 0 && <p className="when">No messages here yet.</p>}
+          {filling && <p className="when" role="status">Loading earlier messages from your Mac…</p>}
+          {messages?.length === 0 && !filling && <p className="when">No messages here yet.</p>}
           {items}
           {!at && outbox.map((o) => <Pending key={o.id} o={o} macOnline={macOnline} sms={sms} />)}
         </div>
