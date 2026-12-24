@@ -1,37 +1,81 @@
 import AppKit
 import SwiftUI
 
-/// Keeps the app in the Dock only while its window is open. The rest of the time it lives in the menu bar and keeps syncing.
+/// The app lives in the menu bar and never shows in the Dock (LSUIElement in Info.plist). Its window opens from the icon.
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var openedAtLogin = false
+    private var window: NSWindow?
+    private var item: NSStatusItem?
+    private let model = AppModel.shared
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         let event = NSAppleEventManager.shared().currentAppleEvent
         openedAtLogin = event?.eventID == kAEOpenApplication && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
     }
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let name = "AirMessageIcon", key = "NSStatusItem Preferred Position \(name)"
+        // New icons go to the far left, where a notch or a crowded menu bar hides them. Start further right.
+        // Wherever you drag it after that is where it stays.
+        if UserDefaults.standard.object(forKey: key) == nil { UserDefaults.standard.set(260.0, forKey: key) }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.autosaveName = name
+        let menu = NSMenu()
+        menu.delegate = self
+        item.menu = menu
+        self.item = item
+        drawIcon()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// Opening the app again, from Spotlight or Applications, brings its window back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        showWindow()
+        return false
+    }
+
     func adopt(_ window: NSWindow) {
-        // Minimizing would leave an icon in the Dock, so that button and Command-M tuck the window away instead.
+        self.window = window
+        window.isReleasedWhenClosed = false
+        // Minimizing would leave a tile in the Dock, so that button and Command-M tuck the window away instead.
         let minimize = window.standardWindowButton(.miniaturizeButton)
         minimize?.target = self
         minimize?.action = #selector(hideWindow)
-        let center = NotificationCenter.default
-        center.removeObserver(self)
-        center.addObserver(self, selector: #selector(windowShown), name: NSWindow.didBecomeKeyNotification, object: window)
-        center.addObserver(self, selector: #selector(windowClosed), name: NSWindow.willCloseNotification, object: window)
         // Starting with the Mac shouldn't put a window in your face, unless there's still something to set up.
-        if openedAtLogin, TokenStore.load() != nil { window.close() }
+        if openedAtLogin, model.linked { window.close() } else { NSApp.activate() }
         openedAtLogin = false
     }
 
-    static func showInDock() { NSApp.setActivationPolicy(.regular) }
+    // MARK: - Menu bar icon
 
+    private func drawIcon() {
+        withObservationTracking {
+            var symbol = "bubble.left.and.text.bubble.right"
+            if case .online = model.status, model.linked { symbol = model.needsAttention ? "exclamationmark.bubble" : "bubble.left.and.text.bubble.right.fill" }
+            item?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "AirMessage")
+        } onChange: {
+            Task { @MainActor [weak self] in self?.drawIcon() }
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        menu.addItem(withTitle: model.linked ? StatusText(model.status).title : "Not connected", action: nil, keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Show AirMessage", action: #selector(showWindow), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Open on the Web", action: #selector(openWeb), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit AirMessage", action: #selector(NSApplication.terminate), keyEquivalent: "q")
+    }
+
+    @objc private func showWindow() {
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+    @objc private func openWeb() { model.openWeb() }
     @objc private func hideWindow(_ sender: NSView) { sender.window?.close() }
-    @objc private func windowShown() { Self.showInDock() }
-    @objc private func windowClosed() { NSApp.setActivationPolicy(.accessory) }
 }
 
 /// Hands the window that SwiftUI made to the app delegate.

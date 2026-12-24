@@ -5,6 +5,7 @@ import ServiceManagement
 
 @MainActor @Observable
 final class AppModel {
+    static let shared = AppModel()
     static let defaultServer = "https://am.707andreww.site"
 
     private(set) var linked: Bool
@@ -31,7 +32,7 @@ final class AppModel {
     private let linker = Linker()
     private var token: String?
 
-    init() {
+    private init() {
         let d = UserDefaults.standard
         serverAddress = d.string(forKey: "server") ?? Self.defaultServer
         keepAwake = d.bool(forKey: "keepAwake")

@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct AirMessageApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel()
+    @State private var model = AppModel.shared
 
     var body: some Scene {
         Window("AirMessage", id: "main") {
@@ -15,35 +15,6 @@ struct AirMessageApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
         .commands { CommandGroup(replacing: .newItem) {} }
-
-        MenuBarExtra {
-            MenuItems().environment(model)
-        } label: {
-            Image(systemName: menuSymbol).accessibilityLabel("AirMessage")
-        }
-    }
-
-    private var menuSymbol: String {
-        if case .online = model.status, model.linked { return model.needsAttention ? "exclamationmark.bubble" : "bubble.left.and.text.bubble.right.fill" }
-        return "bubble.left.and.text.bubble.right"
-    }
-}
-
-private struct MenuItems: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Text(model.linked ? StatusText(model.status).title : "Not connected")
-        Divider()
-        Button("Show AirMessage") {
-            AppDelegate.showInDock()
-            openWindow(id: "main")
-            NSApp.activate()
-        }
-        Button("Open on the Web") { model.openWeb() }
-        Divider()
-        Button("Quit AirMessage") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
 }
 

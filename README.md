@@ -27,7 +27,7 @@ To update, run `git pull && ./deploy/deploy.sh`.
 
 ## Good to know
 
-- Closing or minimizing the Mac app's window tucks it into the menu bar, out of the Dock. It keeps syncing. To bring it back, click its menu bar icon and choose Show AirMessage.
+- The Mac app lives in the menu bar, never in the Dock, and keeps syncing with its window closed. Click its icon and choose Show AirMessage, or open the app again, to bring the window back. If the menu bar is full, macOS hides icons behind «. Hold Command and drag to rearrange them.
 - **The Mac has to be awake** to sync and send. Messages written while it's away wait and go out when it's back.
 - Apple offers no way to send tapbacks, replies, edits or typing indicators from another app. AirMessage shows tapbacks, replies, edits and unsends but can't create them.
 - Reading a conversation here doesn't mark it read on your other devices.
