@@ -12,7 +12,7 @@ const file = join(dir, "chat.db");
 const sql = (s) => execFileSync("sqlite3", [file], { input: s });
 const apple = (ms) => `${BigInt(ms - 978307200000) * 1000000n}`;
 const now = Date.now();
-sql(`PRAGMA journal_mode=WAL;
+sql(`
 CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0, is_from_me INTEGER DEFAULT 0,
   date INTEGER, date_delivered INTEGER DEFAULT 0, date_read INTEGER DEFAULT 0, is_read INTEGER DEFAULT 1, service TEXT DEFAULT 'iMessage', error INTEGER DEFAULT 0,
   item_type INTEGER DEFAULT 0, group_title TEXT, associated_message_guid TEXT, associated_message_type INTEGER DEFAULT 0, balloon_bundle_id TEXT, subject TEXT,
